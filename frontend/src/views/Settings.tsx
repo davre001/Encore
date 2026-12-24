@@ -7,20 +7,13 @@ import { Stagger, StaggerItem } from "@/components/motion/Stagger";
 import { DUR, EASE } from "@/lib/motion";
 import { useAuth } from "@/context/AuthContext";
 import * as api from "@/api/client";
-import type { MindTransport, PlaybookRow, YouTubeStatus } from "@/types";
+import type { AiSettings, MindTransport, YouTubeStatus } from "@/types";
 import {
   defaultSettings,
   loadSettings,
   saveSettings,
-  type CheckInterval,
   type SettingsState,
 } from "@/lib/mockSettings";
-
-const intervals: { id: CheckInterval; label: string }[] = [
-  { id: "6h", label: "6 hours" },
-  { id: "24h", label: "24 hours" },
-  { id: "72h", label: "72 hours" },
-];
 
 const BADGE_TONES = {
   ok: { background: "rgba(34, 197, 94, 0.15)", color: "var(--success, #22c55e)" },
@@ -41,7 +34,7 @@ function badgeStyle(tone: keyof typeof BADGE_TONES) {
 export default function Settings() {
   const { user } = useAuth();
   const [settings, setSettings] = useState<SettingsState>(defaultSettings);
-  const [playbookRules, setPlaybookRules] = useState<PlaybookRow[]>([]);
+  const [permissionMode, setPermissionMode] = useState<AiSettings["aiPermissionMode"]>("ask");
   const [mindStatus, setMindStatus] = useState<{
     mindsAvailable: boolean;
     persistentMemoryEnabled: boolean;
@@ -57,7 +50,15 @@ export default function Settings() {
     const local = loadSettings();
     setSettings(local);
 
-    // 1. Load persistent tenets from Minds DB
+    api
+      .getAiSettings()
+      .then((res) => {
+        if (res?.aiPermissionMode) {
+          setPermissionMode(res.aiPermissionMode);
+        }
+      })
+      .catch(() => {});
+
     api
       .getMindMemories("tenet")
       .then((mems) => {
@@ -70,17 +71,6 @@ export default function Settings() {
       })
       .catch(() => {});
 
-    // 2. Load playbook rules
-    api
-      .getPlaybook()
-      .then((rules) => {
-        if (rules && rules.length > 0) {
-          setPlaybookRules(rules);
-        }
-      })
-      .catch(() => {});
-
-    // 3. Load Minds status
     api
       .getMindStatus()
       .then((status) => {
@@ -95,16 +85,15 @@ export default function Settings() {
       })
       .catch(() => {});
 
-    // 4. Check YouTube connection status
     api
       .getYouTubeStatus()
       .then((status) => {
         setYoutubeStatus(status);
-          setSettings((prev) => ({
-            ...prev,
-            youtubeConnected: status.connected,
-            youtubeChannel: status.channelTitle || prev.youtubeChannel,
-          }));
+        setSettings((prev) => ({
+          ...prev,
+          youtubeConnected: status.connected,
+          youtubeChannel: status.channelTitle || prev.youtubeChannel,
+        }));
       })
       .catch(() => {});
   }, [user]);
@@ -125,45 +114,34 @@ export default function Settings() {
     setSaved(false);
   }
 
-  async function handleToggleRuleLock(rule: PlaybookRow) {
-    const updated: PlaybookRow = {
-      ...rule,
-      locked: !rule.locked,
-    };
-    setPlaybookRules((prev) =>
-      prev.map((r) => (r.style === rule.style ? updated : r))
-    );
-    try {
-      await api.updatePlaybookRule(updated);
-    } catch {
-      // rollback if needed
-    }
-  }
-
   async function handleSave() {
     setSaving(true);
     saveSettings(settings);
 
-    // Persist tenets to Minds memory
     try {
-      await api.addMindMemory({
-        category: "tenet",
-        key: "standing_rules",
-        content: settings.tenets,
-      });
-      // Refresh memory count
-      api.getMindStatus().then((s) => {
-        if (s) {
-          setMindStatus({
-            mindsAvailable: Boolean(s.mindsAvailable),
-            persistentMemoryEnabled: Boolean(s.persistentMemoryEnabled),
-            memoriesCount: s.memoriesCount || 0,
-            transport: s.transport ?? null,
-          });
-        }
-      }).catch(() => {});
+      await Promise.all([
+        api.updateAiSettings(permissionMode),
+        api.addMindMemory({
+          category: "tenet",
+          key: "standing_rules",
+          content: settings.tenets,
+        }),
+      ]);
+      api
+        .getMindStatus()
+        .then((s) => {
+          if (s) {
+            setMindStatus({
+              mindsAvailable: Boolean(s.mindsAvailable),
+              persistentMemoryEnabled: Boolean(s.persistentMemoryEnabled),
+              memoriesCount: s.memoriesCount || 0,
+              transport: s.transport ?? null,
+            });
+          }
+        })
+        .catch(() => {});
     } catch (e) {
-      console.warn("Failed to persist tenets to Minds memory:", e);
+      console.warn("Failed to save settings:", e);
     } finally {
       setSaving(false);
       setSaved(true);
@@ -206,170 +184,40 @@ export default function Settings() {
   const channelLabel =
     youtubeStatus?.channelTitle ||
     settings.youtubeChannel ||
-    user?.handle ||
-    "No channel";
+    "Connected channel";
 
-  // Minds wiring, told honestly: a key that is set but rejected must not read
-  // as "connected", because the notebook silently answers from the fallback.
   const transport = mindStatus?.transport ?? null;
   const mindLive = Boolean(transport?.reachable);
   const mindKeyed = Boolean(mindStatus?.mindsAvailable);
   const mindTone = mindLive ? "ok" : mindKeyed ? "warn" : "idle";
   const mindHeadline = mindLive
-    ? "Minds by Animoca connected"
+    ? "Connected"
     : mindKeyed
-      ? "Builder API key not accepted"
-      : "Deterministic fallback";
+      ? "Connection error"
+      : "Local memory";
   const mindDetail = mindLive
-    ? `${transport?.mindsCount === 1 ? "1 Mind" : `${transport?.mindsCount ?? 0} Minds`} on the account; replies come back through conversation “${transport?.alias}”.`
+    ? "Synced with your AI assistant for persistent editing memory across sessions."
     : mindKeyed
-      ? transport?.error || "The key is set but build.hellominds.ai refused it."
-      : "Set MINDS_BUILDER_API_KEY from build.hellominds.ai to let a real Mind answer in the notebook.";
+      ? transport?.error || "Could not reach the Minds service right now."
+      : "Your editing rules and past video notes are saved locally on this server.";
 
   return (
     <main className="settings">
       <Reveal as="header" className="settings__intro">
-        <h1>How Encore behaves</h1>
+        <h1>Settings</h1>
         <p>
-          Tenets, what it may do without you, and which styles stay off the
-          pack. Profile name and email live on Profile.
+          Connect your YouTube channel, choose how the AI handles cuts and
+          uploads, and set your editing rules.
         </p>
       </Reveal>
 
       <Stagger className="settings__panels" stagger={0.08}>
         <StaggerItem as="section" className="panel">
           <div className="panel__head">
-            <h2 className="panel__title">Voice</h2>
-            <span className="panel__meta">Standing rules, not a prompt</span>
-          </div>
-          <div className="field">
-            <label htmlFor="tenets">Tenets</label>
-            <textarea
-              id="tenets"
-              rows={7}
-              value={settings.tenets}
-              onChange={(e) => update({ tenets: e.target.value })}
-              placeholder="Standing rules for how your cuts should be framed, pacing guidelines, or tone instructions..."
-            />
-          </div>
-        </StaggerItem>
-
-        <StaggerItem as="section" className="panel">
-          <div className="panel__head">
-            <h2 className="panel__title">Autonomy</h2>
-            <span className="panel__meta">What it may do alone</span>
-          </div>
-
-          <div className="toggle-row">
-            <div>
-              <strong>Auto-thanks</strong>
-              <p>Send a short thank-you to low-risk comments without asking.</p>
-            </div>
-            <button
-              type="button"
-              className={`switch${settings.autoThanks ? " is-on" : ""}`}
-              aria-pressed={settings.autoThanks}
-              onClick={() => update({ autoThanks: !settings.autoThanks })}
-            >
-              <span />
-            </button>
-          </div>
-
-          <div className="toggle-row">
-            <div>
-              <strong>Recut suggestions</strong>
-              <p>When a clip flops, write a new hook from the same moment.</p>
-            </div>
-            <button
-              type="button"
-              className={`switch${settings.recutSuggestions ? " is-on" : ""}`}
-              aria-pressed={settings.recutSuggestions}
-              onClick={() =>
-                update({ recutSuggestions: !settings.recutSuggestions })
-              }
-            >
-              <span />
-            </button>
-          </div>
-
-          <div className="toggle-row">
-            <div>
-              <strong>Live check</strong>
-              <p>How long after a post Encore compares views to your median.</p>
-              <div className="interval">
-                {intervals.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className={`btn btn--ghost-solid btn--small${settings.checkInterval === item.id ? " is-on" : ""}`}
-                    onClick={() => update({ checkInterval: item.id })}
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-        </StaggerItem>
-
-        <StaggerItem as="section" className="panel">
-          <div className="panel__head">
-            <h2 className="panel__title">Minds by Animoca</h2>
-            <span className="panel__meta">{mindHeadline}</span>
-          </div>
-          <div className="toggle-row">
-            <div>
-              <strong>Creator Memory</strong>
-              <p>
-                {!mindStatus
-                  ? "Loading persistent memory state..."
-                  : mindStatus.memoriesCount === 0
-                    ? "Nothing remembered yet. Tenets you save and rules you teach Encore in the notebook persist here."
-                    : `${mindStatus.memoriesCount} ${mindStatus.memoriesCount === 1 ? "memory" : "memories"} stored (standing rules, tenets, playbook taste).`}
-              </p>
-            </div>
-            <span style={badgeStyle(mindStatus?.memoriesCount ? "ok" : "idle")}>
-              {mindStatus?.memoriesCount ? "Active" : "Empty"}
-            </span>
-          </div>
-          <div className="toggle-row">
-            <div>
-              <strong>Agent transport</strong>
-              <p>{mindDetail}</p>
-            </div>
-            <span style={badgeStyle(mindTone)}>
-              {mindLive ? "Live" : mindKeyed ? "Error" : "Fallback"}
-            </span>
-          </div>
-          <div className="toggle-row" style={{ borderTop: "1px solid var(--border-subtle, rgba(255,255,255,0.06))", paddingTop: "0.85rem", marginTop: "0.4rem" }}>
-            <div>
-              <strong>Builder API Key Credential</strong>
-              <p style={{ marginTop: "0.25rem", fontSize: "0.85rem", color: "var(--text-muted, #888)", lineHeight: 1.5 }}>
-                Get your key from{" "}
-                <a
-                  href="https://build.hellominds.ai"
-                  target="_blank"
-                  rel="noreferrer"
-                  style={{ color: "var(--accent, #6366f1)", textDecoration: "underline" }}
-                >
-                  build.hellominds.ai
-                </a>{" "}
-                (issued as a JWT containing your <code>humanId</code>).
-                <br />
-                Insert into <code>backend/.env</code>:
-                <br />
-                <code style={{ display: "inline-block", marginTop: "0.35rem", padding: "0.2rem 0.5rem", borderRadius: "4px", background: "rgba(255,255,255,0.08)", fontSize: "0.8rem" }}>
-                  MINDS_BUILDER_API_KEY=your_jwt_builder_api_key
-                </code>
-              </p>
-            </div>
-          </div>
-        </StaggerItem>
-
-        <StaggerItem as="section" className="panel">
-          <div className="panel__head">
             <h2 className="panel__title">YouTube</h2>
-            <span className="panel__meta">One account for the jam</span>
+            <span className="panel__meta">
+              {settings.youtubeConnected ? "Connected" : "Not connected"}
+            </span>
           </div>
           <div className="youtube-row">
             <div>
@@ -380,8 +228,8 @@ export default function Settings() {
               </strong>
               <span>
                 {settings.youtubeConnected
-                  ? "Posts and view checks use this channel"
-                  : "Connect to post and watch live numbers"}
+                  ? "Shorts uploads and live YouTube analytics use this channel."
+                  : "Connect your YouTube channel to publish Shorts and track views."}
               </span>
             </div>
             <button
@@ -400,70 +248,114 @@ export default function Settings() {
                   ? "Disconnect"
                   : youtubeStatus?.oauthReady
                     ? "Connect"
-                    : "Setup required"}
+                    : "Unavailable"}
             </button>
           </div>
-          {!youtubeStatus?.oauthReady ? (
+          {!youtubeStatus?.oauthReady && !settings.youtubeConnected ? (
             <p className="panel__empty" style={{ marginTop: "0.75rem" }}>
-              Set YouTube OAuth credentials in the backend, then add this redirect
-              URI in Google Cloud: http://127.0.0.1:5000/api/youtube/callback
+              YouTube sign-in is not configured on this server yet.
             </p>
           ) : null}
         </StaggerItem>
 
         <StaggerItem as="section" className="panel">
           <div className="panel__head">
-            <h2 className="panel__title">Playbook locks</h2>
-            <span className="panel__meta">On = Encore will not suggest it</span>
+            <h2 className="panel__title">AI behavior</h2>
+            <span className="panel__meta">
+              {permissionMode === "auto" ? "Auto approve" : "Ask every time"}
+            </span>
           </div>
-          {playbookRules.length > 0 ? (
-            playbookRules.map((rule) => (
-              <div key={rule.id || rule.style} className="toggle-row">
-                <div>
-                  <strong>{rule.style}</strong>
-                  <p>{rule.note || `Hit rate ${Math.round(rule.hitRate * 100)}% (${rule.sample} posts)`}</p>
-                </div>
+
+          <div className="toggle-row">
+            <div>
+              <strong>Publishing permission</strong>
+              <p>
+                Choose whether Encore asks before cutting and posting, or
+                automatically picks and publishes the best cut.
+              </p>
+              <div className="interval">
                 <button
                   type="button"
-                  className={`switch${rule.locked ? " is-on" : ""}`}
-                  aria-pressed={rule.locked}
-                  onClick={() => handleToggleRuleLock(rule)}
+                  className={`btn btn--ghost-solid btn--small${permissionMode === "ask" ? " is-on" : ""}`}
+                  onClick={() => {
+                    setPermissionMode("ask");
+                    setSaved(false);
+                  }}
                 >
-                  <span />
+                  Ask every time
                 </button>
-              </div>
-            ))
-          ) : settings.locks.length > 0 ? (
-            settings.locks.map((lock) => (
-              <div key={lock.id} className="toggle-row">
-                <div>
-                  <strong>{lock.label}</strong>
-                  <p>{lock.hint}</p>
-                </div>
                 <button
                   type="button"
-                  className={`switch${lock.locked ? " is-on" : ""}`}
-                  aria-pressed={lock.locked}
-                  onClick={() =>
-                    update({
-                      locks: settings.locks.map((item) =>
-                        item.id === lock.id
-                          ? { ...item, locked: !item.locked }
-                          : item,
-                      ),
-                    })
-                  }
+                  className={`btn btn--ghost-solid btn--small${permissionMode === "auto" ? " is-on" : ""}`}
+                  onClick={() => {
+                    setPermissionMode("auto");
+                    setSaved(false);
+                  }}
                 >
-                  <span />
+                  Auto approve
                 </button>
               </div>
-            ))
-          ) : (
-            <p className="panel__empty">
-              No styles yet. Encore learns what lands as you keep, skip, and post
-              cuts — the ones you never want suggested get locked here.
-            </p>
-          )}
+            </div>
+          </div>
+
+          <div className="toggle-row">
+            <div>
+              <strong>24-hour performance review</strong>
+              <p>
+                Uploaded Shorts are reviewed against your YouTube median 24
+                hours after upload before being marked hit, mid, or flop.
+              </p>
+            </div>
+            <span style={badgeStyle("ok")}>24 hours</span>
+          </div>
+        </StaggerItem>
+
+        <StaggerItem as="section" className="panel">
+          <div className="panel__head">
+            <h2 className="panel__title">Editing rules</h2>
+            <span className="panel__meta">Applied to every new video</span>
+          </div>
+          <div className="field">
+            <label htmlFor="tenets">Your style &amp; instructions</label>
+            <textarea
+              id="tenets"
+              rows={6}
+              value={settings.tenets}
+              onChange={(e) => update({ tenets: e.target.value })}
+              placeholder="Write any standing instructions for your cuts, captions, pacing, or tone..."
+            />
+          </div>
+        </StaggerItem>
+
+        <StaggerItem as="section" className="panel">
+          <div className="panel__head">
+            <h2 className="panel__title">AI memory</h2>
+            <span className="panel__meta">{mindHeadline}</span>
+          </div>
+          <div className="toggle-row">
+            <div>
+              <strong>Saved rules &amp; notes</strong>
+              <p>
+                {!mindStatus
+                  ? "Checking saved memory..."
+                  : mindStatus.memoriesCount === 0
+                    ? "Nothing saved yet. Editing rules you save here and lessons from past videos are remembered automatically."
+                    : `${mindStatus.memoriesCount} ${mindStatus.memoriesCount === 1 ? "note" : "notes"} saved for future videos.`}
+              </p>
+            </div>
+            <span style={badgeStyle(mindStatus?.memoriesCount ? "ok" : "idle")}>
+              {mindStatus?.memoriesCount ? "Active" : "Empty"}
+            </span>
+          </div>
+          <div className="toggle-row">
+            <div>
+              <strong>Memory sync</strong>
+              <p>{mindDetail}</p>
+            </div>
+            <span style={badgeStyle(mindTone)}>
+              {mindLive ? "Live" : mindKeyed ? "Error" : "Local"}
+            </span>
+          </div>
         </StaggerItem>
       </Stagger>
 
@@ -480,7 +372,7 @@ export default function Settings() {
               exit={{ opacity: 0, x: -6 }}
               transition={{ duration: DUR.fast, ease: EASE }}
             >
-              Saved to Minds & device
+              Saved
             </motion.span>
           ) : null}
         </AnimatePresence>

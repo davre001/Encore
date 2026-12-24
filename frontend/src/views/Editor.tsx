@@ -9,7 +9,12 @@ import {
   useState,
   type CSSProperties,
 } from "react";
-import { Pencil, Plus } from "lucide-react";
+import { ArrowLeft, Pencil, Plus } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { useAuth } from "@/context/AuthContext";
+import EditorProjectDialog from "@/components/editor/EditorProjectDialog";
+import { useEditorBack } from "@/components/editor/useEditorBack";
+import { clearEditorDraft, readEditorDraft, saveEditorDraft, type EditorDraft } from "@/lib/editorDraft";
 import EditorActions, {
   type ExportTarget,
 } from "@/components/editor/EditorActions";
@@ -37,7 +42,7 @@ import type {
   TakeSegment,
   Video,
 } from "@/types";
-import { WORKFLOW_STEPS, analysisStageLabel, workflowIndex } from "@/lib/studioAssets";
+import { analysisStageLabel } from "@/lib/studioAssets";
 import * as api from "@/api/client";
 import { extractFrames, extractPeaks, type Frame } from "@/lib/mediaGraphics";
 import { formatTime } from "@/lib/timecode";
@@ -61,12 +66,8 @@ function youMessage(text: string): Message {
   return { id: uid("msg"), role: "you", text, createdAt: Date.now() };
 }
 
-/** Thread for a chat typed before this session has a project to belong to.
- *
- * Opening /editor cold is the normal way to start: there is no project row yet,
- * so there is no thread yet either. The Mind still answers — and the reply is
- * filed under here — but nothing ever loads this thread back, which is what
- * keeps a fresh editor from opening on somebody else's conversation. */
+/** Fallback for editor controls before a project exists. Sending a chat creates
+ * the project first, so its conversation can be restored after a refresh. */
 const PRE_PROJECT_THREAD = "notebook";
 const STOPPED_ACTION_PREFIX = "encore.stoppedAction.";
 
@@ -144,15 +145,6 @@ function mergeHistory(local: Message[], server: Message[]): Message[] {
     out.push(message);
   }
   return out.sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
-}
-
-function stampNow() {
-  return new Intl.DateTimeFormat("en-US", {
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  }).format(new Date());
 }
 
 /** A safe download filename off a cut title. */
@@ -528,6 +520,8 @@ type MenuState = {
 };
 
 export default function Editor() {
+  const router = useRouter();
+  const { user } = useAuth();
   const [video, setVideo] = useState<Video | null>(null);
   const [busy, setBusy] = useState(false);
   const [analysisStatus, setAnalysisStatus] = useState<AnalysisStatus | null>(null);
@@ -558,7 +552,6 @@ export default function Editor() {
   const stoppedActionRef = useRef(false);
   const rejoinAnalysisRef = useRef<string | null>(null);
   const autoResumeRef = useRef<string | null>(null);
-  const [stamp, setStamp] = useState("");
 
   // Clip editing: a one-slot clipboard for copy/cut/paste and a linear
   // undo/redo history over the structural clip operations.
@@ -634,6 +627,16 @@ export default function Editor() {
   // saved project arrived). A late response must not paint over that new take.
   const projectLoadToken = useRef(0);
   const projectIdRef = useRef<string | null>(null);
+  const projectCreation = useRef<Promise<string | null> | null>(null);
+  const [projectToOpen, setProjectToOpen] = useState<string | null>(null);
+  const [projectLoading, setProjectLoading] = useState(false);
+  const loadedProject = useRef<ProjectState | null>(null);
+  const prefetchedProject = useRef<ProjectState | null>(null);
+  const [projectDialog, setProjectDialog] = useState<"leave" | "resume" | null>(null);
+  const [savedDraft, setSavedDraft] = useState<EditorDraft | null>(null);
+  const [draftBusy, setDraftBusy] = useState(false);
+  const [draftError, setDraftError] = useState<string | null>(null);
+  const autoSaveInFlight = useRef<Promise<void> | null>(null);
   const resumePlayhead = useRef<number | null>(null);
   // Set when the frame's ratio is a human's or a saved project's choice. An
   // import detects the take's own shape only while this is still false, so
@@ -649,6 +652,7 @@ export default function Editor() {
   const pendingManualConfirm = useRef<string | null>(null);
   const pendingSelectedPublish = useRef<string | null>(null);
   const publishingClipIds = useRef<Set<string>>(new Set());
+  const autoApproveRunningRef = useRef(false);
   const activePublishRef = useRef<{ localId: string; serverId: string } | null>(null);
   const sourceUnavailableRef = useRef(false);
   const publishedClipIds = useRef<Set<string>>(new Set());
@@ -664,7 +668,6 @@ export default function Editor() {
    * one thread — and a project that has just been created reads an empty one.
    */
   const threadId = projectId ?? PRE_PROJECT_THREAD;
-  projectIdRef.current = projectId;
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -682,22 +685,49 @@ export default function Editor() {
   const [projectPostUrl, setProjectPostUrl] = useState<string | null>(null);
   const [projectPostId, setProjectPostId] = useState<string | null>(null);
 
-  // Load project from backend if project ID in URL query param
+  useEditorBack(requestLeaveProject);
+
+  // An explicit project link opens directly; a general Editor visit offers
+  // the draft last saved by this account before opening an empty canvas.
   useEffect(() => {
-    if (typeof window === "undefined") return;
+    if (!user) return;
     const params = new URLSearchParams(window.location.search);
     const qProject = params.get("project");
-    if (!qProject) {
-      isInitialLoad.current = false;
+    if (qProject) {
+      setProjectLoading(true);
+      setProjectToOpen(qProject);
       return;
     }
+    const draft = readEditorDraft(user.id);
+    if (draft) {
+      setSavedDraft(draft);
+      setProjectDialog("resume");
+    } else {
+      isInitialLoad.current = false;
+    }
+  }, [user?.id]);
+
+  // Load the requested project, including the saved media and editing state.
+  useEffect(() => {
+    const qProject = projectToOpen;
+    if (!qProject) {
+      return;
+    }
+    setProjectLoading(true);
+    // Chat can restore from the URL while the video's project state loads.
+    projectIdRef.current = qProject;
+    setProjectId(qProject);
 
     let mounted = true;
     const token = ++projectLoadToken.current;
-    api
-      .getProject(qProject, { onNotice: setStatusText, shouldStop: () => !mounted })
-      .then((proj) => {
+    const cached = prefetchedProject.current;
+    prefetchedProject.current = null;
+    const opening = cached?.id === qProject ? Promise.resolve(cached) : api.getProject(qProject, { onNotice: setStatusText, shouldStop: () => !mounted });
+    opening
+      .then(async (proj) => {
         if (!mounted || !proj || token !== projectLoadToken.current) return;
+        loadedProject.current = proj;
+        projectIdRef.current = proj.id;
         setProjectId(proj.id);
         setProjectName(proj.name || "Untitled");
         if (proj.takeIn !== undefined) setTakeIn(proj.takeIn);
@@ -720,6 +750,7 @@ export default function Editor() {
             aspectChosen.current = true;
           }
           if (proj.effects.aiOn !== undefined) setAiOn(proj.effects.aiOn);
+          if (proj.effects.aiPermissionMode) setAiPermissionMode(proj.effects.aiPermissionMode);
           if (proj.effects.compareOn !== undefined) setCompareOn(proj.effects.compareOn);
           if (proj.effects.captionTracks) {
             setCaptionTracks(proj.effects.captionTracks);
@@ -740,10 +771,10 @@ export default function Editor() {
           // Project rows persist in the database, but Render's local upload
           // directory may be replaced during a deployment. Verify the source
           // record before enabling playback or reconnecting an analysis poll.
-          void api
+          await api
             .getVideo(proj.videoId, { onNotice: setStatusText, shouldStop: () => !mounted })
             .then(async (restoredVideo) => {
-              if (!mounted) return;
+              if (!mounted || token !== projectLoadToken.current) return;
               setVideo(restoredVideo);
               setMediaUrl(api.videoFileUrl(proj.videoId!));
               const [foundMoments, foundClips, status] = await Promise.all([
@@ -751,7 +782,7 @@ export default function Editor() {
                 api.listClips(proj.videoId!, { onNotice: setStatusText, shouldStop: () => !mounted }).catch(() => proj.clips ?? []),
                 api.getAnalysisStatus(proj.videoId!, { onNotice: setStatusText, shouldStop: () => !mounted }).catch(() => null),
               ]);
-              if (!mounted) return;
+              if (!mounted || token !== projectLoadToken.current) return;
               setMoments(foundMoments);
               setClips(foundClips);
               serverClipIds.current = new Set(foundClips.map((clip) => clip.id));
@@ -759,7 +790,7 @@ export default function Editor() {
               if (status) setAnalysisStatus(status);
             })
             .catch((error) => {
-              if (!mounted) return;
+              if (!mounted || token !== projectLoadToken.current) return;
               sourceUnavailableRef.current = true;
               showStatus(taskFailureRef.current = errorText("Couldn't resume", error));
               setVideo(null);
@@ -770,11 +801,14 @@ export default function Editor() {
         setSaveStatus("saved");
       })
       .catch((err) => {
+        if (!mounted || token !== projectLoadToken.current) return;
         console.warn("Could not load project:", err);
         setProjectName("Untitled");
+        showStatus(errorText("Couldn't open project", err));
       })
       .finally(() => {
         if (mounted && token === projectLoadToken.current) {
+          setProjectLoading(false);
           window.setTimeout(() => {
             isInitialLoad.current = false;
           }, 600);
@@ -784,7 +818,7 @@ export default function Editor() {
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [projectToOpen]);
 
   /** The project row for the state on screen, minus its id.
    *
@@ -830,7 +864,7 @@ export default function Editor() {
    * exists is filed under the pre-project key and disappears from the thread the
    * moment a real id arrives and the loader swaps to it — which is exactly how
    * the "Posted … watch it here" link got lost. Uploading and publishing both
-   * call this first.
+   * call this first, as does the first chat message.
    *
    * `overrides` exists for the upload path, which calls this the instant the
    * server returns a video id that the state above has not rendered yet.
@@ -848,43 +882,115 @@ export default function Editor() {
       }
       return existingId;
     }
-    try {
-      const saved = await api.saveProject(projectPayload(overrides));
-      if (!saved?.id) return null;
-      projectIdRef.current = saved.id;
-      setProjectId(saved.id);
-      if (typeof window !== "undefined") {
-        const url = new URL(window.location.href);
-        url.searchParams.set("project", saved.id);
-        window.history.replaceState({}, "", url.toString());
+    if (projectCreation.current) {
+      const id = await projectCreation.current;
+      if (id && Object.keys(overrides).length > 0) {
+        await api.updateProject(id, overrides).catch(() => null);
       }
-      return saved.id;
-    } catch {
-      // Publishing and uploading both carry on: a project that could not be
-      // saved yet is one the debounced auto-save will try again.
-      return null;
+      return id;
     }
+    const creating = (async () => {
+      try {
+        const saved = await api.saveProject(projectPayload(overrides));
+        if (!saved?.id) return null;
+        projectIdRef.current = saved.id;
+        openThread.current = saved.id;
+        setProjectId(saved.id);
+        if (typeof window !== "undefined") {
+          const url = new URL(window.location.href);
+          url.searchParams.set("project", saved.id);
+          window.history.replaceState({ ...window.history.state }, "", url.toString());
+        }
+        return saved.id;
+      } catch {
+        return null;
+      }
+    })();
+    projectCreation.current = creating;
+    try {
+      return await creating;
+    } finally {
+      if (projectCreation.current === creating) projectCreation.current = null;
+    }
+  }
+
+  function goHome() {
+    router.replace("/home");
+  }
+
+  function requestLeaveProject() {
+    if (projectDialog === "resume") {
+      goHome();
+      return;
+    }
+    mediaRef.current?.pause();
+    setPlaying(false);
+    setDraftError(null);
+    setProjectDialog("leave");
+  }
+
+  async function saveDraftAndLeave() {
+    if (!user || draftBusy || projectLoading) return;
+    setDraftBusy(true);
+    setDraftError(null);
+    const restored = loadedProject.current?.id === projectIdRef.current ? loadedProject.current : null;
+    const videoId = video?.id ?? restored?.videoId ?? null;
+    const snapshot = projectPayload({ videoId, mediaUrl: persistableMediaUrl(videoId, mediaUrl) });
+    try {
+      // Finish earlier auto-saves before writing the final state on screen.
+      await autoSaveInFlight.current;
+      const id = await ensureProject();
+      if (!id) throw new Error("The project could not be saved.");
+      const saved = await api.saveProject({ id, ...snapshot });
+      saveEditorDraft(user.id, saved.id, saved.name);
+      setSaveStatus("saved");
+      goHome();
+    } catch (error) {
+      setDraftError(errorText("Couldn't save draft", error));
+    } finally {
+      setDraftBusy(false);
+    }
+  }
+
+  function quitProject() {
+    if (user && projectIdRef.current) clearEditorDraft(user.id, projectIdRef.current);
+    goHome();
+  }
+
+  async function continueSavedDraft() {
+    if (!savedDraft || draftBusy) return;
+    setDraftBusy(true);
+    setDraftError(null);
+    try {
+      const saved = await api.getProject(savedDraft.projectId, { timeoutMs: 30_000 });
+      prefetchedProject.current = saved;
+      const url = new URL(window.location.href);
+      url.searchParams.set("project", saved.id);
+      window.history.replaceState({ ...window.history.state }, "", url.toString());
+      setProjectLoading(true);
+      setProjectDialog(null);
+      setProjectToOpen(saved.id);
+    } catch (error) {
+      const missing = (error as { status?: number }).status === 404;
+      if (missing && user) clearEditorDraft(user.id, savedDraft.projectId);
+      setDraftError(missing ? "This draft is no longer available. Start a new project." : errorText("Couldn't open draft", error));
+    } finally {
+      setDraftBusy(false);
+    }
+  }
+
+  function startNewProject() {
+    if (user) clearEditorDraft(user.id);
+    setSavedDraft(null);
+    setProjectDialog(null);
+    setDraftError(null);
+    handleReset();
   }
 
   function persistProjectPatch(overrides: Partial<ProjectState>) {
     void (async () => {
       try {
-        const existingId = projectIdRef.current;
-        if (existingId) {
-          await api.updateProject(existingId, overrides);
-          setSaveStatus("saved");
-          return;
-        }
-        const saved = await api.saveProject(projectPayload(overrides));
-        if (saved?.id) {
-          projectIdRef.current = saved.id;
-          setProjectId(saved.id);
-          if (typeof window !== "undefined") {
-            const url = new URL(window.location.href);
-            url.searchParams.set("project", saved.id);
-            window.history.replaceState({}, "", url.toString());
-          }
-        }
+        if (!(await ensureProject(overrides))) throw new Error("Project could not be saved.");
         setSaveStatus("saved");
       } catch (err) {
         console.warn("Immediate project save failed:", err);
@@ -893,7 +999,7 @@ export default function Editor() {
   }
   // Auto-save project whenever take segments, clips, or effect options change
   useEffect(() => {
-    if (isInitialLoad.current || sourceUnavailableRef.current) return;
+    if (isInitialLoad.current || sourceUnavailableRef.current || projectDialog) return;
     // Don't auto-save an empty, untouched canvas before any upload or clips exist
     if (!video && clips.length === 0 && takeSegments.length === 0 && !mediaUrl) {
       return;
@@ -901,21 +1007,33 @@ export default function Editor() {
 
     setSaveStatus("saving");
     const timer = window.setTimeout(async () => {
-      try {
-        const res = await api.saveProject({ id: projectId || undefined, ...projectPayload() });
-        if (res && res.id && res.id !== projectId) {
-          setProjectId(res.id);
-          // Update URL without full reload so refresh preserves the project
-          if (typeof window !== "undefined") {
-            const url = new URL(window.location.href);
-            url.searchParams.set("project", res.id);
-            window.history.replaceState({}, "", url.toString());
+      const previous = autoSaveInFlight.current;
+      const saving = (async () => {
+        await previous;
+        try {
+          const currentId = projectIdRef.current ?? (await ensureProject());
+          if (!currentId) throw new Error("Project could not be saved.");
+          const res = await api.saveProject({ id: currentId, ...projectPayload() });
+          if (res && res.id && res.id !== projectId) {
+            setProjectId(res.id);
+            // Update URL without full reload so refresh preserves the project
+            if (typeof window !== "undefined") {
+              const url = new URL(window.location.href);
+              url.searchParams.set("project", res.id);
+              window.history.replaceState({ ...window.history.state }, "", url.toString());
+            }
           }
+          setSaveStatus("saved");
+        } catch (err) {
+          console.warn("Auto-save failed:", err);
+          setSaveStatus("idle");
         }
-        setSaveStatus("saved");
-      } catch (err) {
-        console.warn("Auto-save failed:", err);
-        setSaveStatus("idle");
+      })();
+      autoSaveInFlight.current = saving;
+      try {
+        await saving;
+      } finally {
+        if (autoSaveInFlight.current === saving) autoSaveInFlight.current = null;
       }
     }, 900);
 
@@ -941,13 +1059,9 @@ export default function Editor() {
     projectViews,
     projectPostUrl,
     projectPostId,
+    projectDialog,
   ]);
 
-  useEffect(() => {
-    setStamp(stampNow());
-    const tick = window.setInterval(() => setStamp(stampNow()), 30_000);
-    return () => window.clearInterval(tick);
-  }, []);
 
   useEffect(() => {
     api
@@ -1064,7 +1178,7 @@ export default function Editor() {
     setStatusText(null);
     setMessages((prev) => [...prev, mindMessage(text)]);
     if (!persist) return;
-    void api.saveEditorEvent(threadId, text).catch(() => {});
+    void api.saveEditorEvent(projectIdRef.current ?? threadId, text).catch(() => {});
   }, [threadId]);
 
   async function setPermissionMode(mode: AiPermissionMode, announce = false) {
@@ -1100,7 +1214,7 @@ export default function Editor() {
       if (typeof window !== "undefined") {
         const next = new URL(window.location.href);
         next.searchParams.delete("project");
-        window.history.replaceState({}, "", next.toString());
+        window.history.replaceState({ ...window.history.state }, "", next.toString());
       }
     }
     clearStoppedAction();
@@ -1143,7 +1257,7 @@ export default function Editor() {
       if (typeof window !== "undefined") {
         const next = new URL(window.location.href);
         next.searchParams.delete("project");
-        window.history.replaceState({}, "", next.toString());
+        window.history.replaceState({ ...window.history.state }, "", next.toString());
       }
     }
     setProjectStatus("draft");
@@ -1346,6 +1460,19 @@ export default function Editor() {
   }
 
   async function autoApproveMoments(nextMoments: Moment[]) {
+    // One auto run at a time: the upload flow, the refresh-rejoin effect and
+    // the resume path can all reach this for the same take, and two overlapping
+    // runs are how two cuts used to go out together.
+    if (autoApproveRunningRef.current) return;
+    autoApproveRunningRef.current = true;
+    try {
+      await autoApproveMomentsOnce(nextMoments);
+    } finally {
+      autoApproveRunningRef.current = false;
+    }
+  }
+
+  async function autoApproveMomentsOnce(nextMoments: Moment[]) {
     const rankedPending = rankMoments(
       nextMoments.filter((moment) => moment.status === "pending"),
     );
@@ -1404,6 +1531,9 @@ export default function Editor() {
 
       setSelectedClipId(bestClip.id);
       setTool("cuts");
+      // Auto approve ships exactly one cut per take: the best one. If a cut from
+      // this take is already live or going out, never add a second.
+      if (nextClips.some((clip) => clip.posted) || publishingClipIds.current.size > 0) return;
       await shipToYouTube(bestClip);
     } finally {
       setBusy(false);
@@ -1411,6 +1541,12 @@ export default function Editor() {
     }
   }
   function handleReset() {
+    projectLoadToken.current += 1;
+    isInitialLoad.current = false;
+    loadedProject.current = null;
+    prefetchedProject.current = null;
+    setProjectToOpen(null);
+    setProjectLoading(false);
     sourceUnavailableRef.current = false;
     setVideo(null);
     setAnalysisStatus(null);
@@ -1449,7 +1585,7 @@ export default function Editor() {
     if (typeof window !== "undefined") {
       const url = new URL(window.location.href);
       url.searchParams.delete("project");
-      window.history.replaceState({}, "", url.toString());
+      window.history.replaceState({ ...window.history.state }, "", url.toString());
     }
     setTakeIn(0);
     setTakeOut(0);
@@ -2603,7 +2739,7 @@ export default function Editor() {
       // link in its thread. Writing it anywhere else loses it: the loader
       // replaces the thread the moment a project id arrives, so a line filed
       // under the pre-project key is gone as soon as the id lands.
-      const thread = projectId ?? (await ensureProject());
+      const thread = projectIdRef.current ?? (await ensureProject());
       if (thread && shouldSaveMessage) {
         await api.saveEditorEvent(thread, postedMessage).catch(() => null);
       }
@@ -2811,7 +2947,7 @@ export default function Editor() {
     };
   }, [analysisStatus?.videoId, actionStopped, aiPermissionMode, video?.id]);
   async function regenerateMomentsFromChat(text: string) {
-    const targetId = threadId;
+    const targetId = projectIdRef.current ?? threadId;
     await api.saveEditorEvent(targetId, text, "you").catch(() => null);
 
     if (!video?.id) {
@@ -2907,19 +3043,28 @@ export default function Editor() {
       setMessages([]);
       return;
     }
+    let cancelled = false;
     const sameThread = openThread.current === projectId;
     openThread.current = projectId;
+    if (!sameThread) setMessages([]);
     api
-      .getMessages(projectId)
-      .then((history) => {
-        const rows = (history ?? []).filter((message) => !isUnpromptedChatLine(message));
-        setMessages((prev) => (sameThread ? mergeHistory(prev, rows) : rows));
+      .getMessages(projectId, {
+        onNotice: (notice) => { if (!cancelled) setStatusText(notice); },
+        shouldStop: () => cancelled,
       })
-      .catch(() => {});
+      .then((history) => {
+        if (cancelled || openThread.current !== projectId) return;
+        const rows = (history ?? []).filter((message) => !isUnpromptedChatLine(message));
+        setMessages((prev) => mergeHistory(prev, rows));
+      })
+      .catch((error) => {
+        if (!cancelled) showStatus(errorText("Couldn't load chat history", error));
+      });
+    return () => { cancelled = true; };
   }, [projectId]);
 
   async function runAiEditorAction(commandText: string, opts: { captions?: boolean; publish?: boolean } = {}) {
-    const targetId = threadId;
+    const targetId = projectIdRef.current ?? threadId;
     await api.saveEditorEvent(targetId, commandText, "you").catch(() => null);
 
     if (!video?.id && !clips.length) {
@@ -3041,6 +3186,10 @@ export default function Editor() {
       }
 
       if (opts.publish) {
+        if (workingClips.some((clip) => clip.posted) || publishingClipIds.current.size > 0) {
+          pushMind("The best cut for this take is already on YouTube (or going out now), so I won't post a second one. To post another cut, select it and say “publish it”.");
+          return;
+        }
         await shipToYouTube(bestClip);
       } else {
         pushMind(
@@ -3058,7 +3207,7 @@ export default function Editor() {
   }
 
   async function createCutFromChat(commandText: string, range: { start: number; end: number }) {
-    const targetId = threadId;
+    const targetId = projectIdRef.current ?? threadId;
     await api.saveEditorEvent(targetId, commandText, "you").catch(() => null);
 
     if (!video?.id) {
@@ -3103,7 +3252,7 @@ export default function Editor() {
   }
 
   async function publishSelectedFromChat(commandText: string) {
-    const targetId = threadId;
+    const targetId = projectIdRef.current ?? threadId;
     await api.saveEditorEvent(targetId, commandText, "you").catch(() => null);
     // The selected cut only. exportClip falls back to "any draft", which is how
     // a manual "publish my cut" used to wander off and cut the strongest moments.
@@ -3146,7 +3295,7 @@ export default function Editor() {
   }
 
   async function captionSelectedFromChat(commandText: string) {
-    const targetId = threadId;
+    const targetId = projectIdRef.current ?? threadId;
     await api.saveEditorEvent(targetId, commandText, "you").catch(() => null);
     const clip = clips.find((item) => item.id === selectedClipId) ?? null;
     if (!clip) {
@@ -3249,6 +3398,7 @@ export default function Editor() {
         setTool("cuts");
         setSelectedClipId(best.id);
         if (aiPermissionMode === "auto") {
+          if (publishingClipIds.current.size > 0) return;
           await shipToYouTube(best);
         } else {
           pushMind(
@@ -3317,10 +3467,22 @@ export default function Editor() {
     void resumeWork();
   }, [video?.id, aiPermissionMode, busy, actionStopped, moments, clips]);
   async function handleSend(text: string) {
+    let targetId = projectIdRef.current;
+    if (!targetId) {
+      setChatBusy(true);
+      try {
+        targetId = await ensureProject();
+      } finally {
+        setChatBusy(false);
+      }
+      if (!targetId) {
+        showStatus("Couldn't save this project. Try sending your message again.");
+        return;
+      }
+    }
     setStatusText(null);
     setPrompt("");
     setMessages((prev) => [...prev, youMessage(text)]);
-    const targetId = threadId;
 
     const permissionCommand = parsePermissionCommand(text);
     if (permissionCommand) {
@@ -3562,6 +3724,7 @@ export default function Editor() {
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
+      if (document.querySelector("dialog[open]")) return;
       const el = event.target as HTMLElement | null;
       const typing =
         !!el &&
@@ -3615,7 +3778,6 @@ export default function Editor() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const stage = workflowIndex({ video, busy, moments, clips });
   const menuClip = menu ? clips.find((c) => c.id === menu.clipId) : null;
   const aspectMeta = ASPECTS.find((item) => item.id === aspect) ?? ASPECTS[0];
   const hasTake = Boolean(mediaUrl || video || takeSegments.length > 0);
@@ -3635,6 +3797,9 @@ export default function Editor() {
   return (
     <main className={panelOpen ? "cutroom" : "cutroom is-panel-closed"}>
       <header className="cut__top">
+        <button type="button" className="cut__home" aria-label="Back to Home" title="Back to Home" onClick={requestLeaveProject}>
+          <ArrowLeft aria-hidden="true" />
+        </button>
         <div className="cut__slate">
           {renaming ? (
             <input
@@ -3681,7 +3846,6 @@ export default function Editor() {
               </button>
             </div>
           )}
-          <span>{stamp}</span>
           <span
             className="cut__autosave"
             style={{
@@ -3729,7 +3893,6 @@ export default function Editor() {
         </div>
 
         <label className="cut__aspect">
-          <span>Ratio</span>
           <select
             value={aspect}
             aria-label="Aspect ratio"
@@ -3744,13 +3907,6 @@ export default function Editor() {
         </label>
 
         <span className="cut__top-fill" aria-hidden="true" />
-
-        <span className="cut__stagechip">
-          <i aria-hidden="true" />
-          {analysisStatus && !analysisStatus.done
-            ? analysisStageLabel(analysisStatus.stage)
-            : WORKFLOW_STEPS[stage].label}
-        </span>
 
         <EditorActions
           disabled={!exportClip}
@@ -4078,6 +4234,21 @@ export default function Editor() {
         />
       </section>
 
+      {projectDialog ? (
+        <EditorProjectDialog
+          kind={projectDialog}
+          draftName={savedDraft?.name}
+          busy={draftBusy}
+          saveDisabled={projectLoading || Boolean(projectToOpen && loadedProject.current?.id !== projectIdRef.current)}
+          error={draftError}
+          onPrimary={() => { void (projectDialog === "leave" ? saveDraftAndLeave() : continueSavedDraft()); }}
+          onSecondary={projectDialog === "leave" ? quitProject : startNewProject}
+          onDismiss={() => {
+            if (projectDialog === "resume") goHome();
+            else { setProjectDialog(null); setDraftError(null); }
+          }}
+        />
+      ) : null}
       {menu ? (
         <ClipContextMenu
           x={menu.x}

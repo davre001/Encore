@@ -441,23 +441,48 @@ def generate_text(prompt: str, timeout_s: float = 45.0) -> Optional[str]:
             "maxOutputTokens": 600,
         },
     }
-    try:
-        response = httpx.post(
-            url,
-            headers={
-                "Content-Type": "application/json",
-                "x-goog-api-key": GEMINI_API_KEY,
-            },
-            json=body,
-            timeout=timeout_s,
-        )
-        response.raise_for_status()
-    except Exception as exc:
-        _set_error(exc, "text generation")
-        log.warning("Gemini text generation unavailable: %s", exc)
-        return None
-    text = _extract_text(response.json()).strip()
-    return text or None
+    # Retry the provider call inside the adapter: the route has already saved
+    # the creator's message. Replaying the route would duplicate that message.
+    # Keep the recovery budget below the frontend's 180-second proxy timeout.
+    deadline = time.monotonic() + min(120.0, max(0.0, timeout_s) * 3 + 7.0)
+    for attempt in range(3):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or timeout_s <= 0:
+            _set_error(TimeoutError("Chat reply exceeded its time limit"), "text generation")
+            break
+        try:
+            response = httpx.post(
+                url,
+                headers={
+                    "Content-Type": "application/json",
+                    "x-goog-api-key": GEMINI_API_KEY,
+                },
+                json=body,
+                timeout=httpx.Timeout(
+                    min(timeout_s, remaining), connect=min(10.0, remaining),
+                ),
+            )
+            response.raise_for_status()
+            text = _extract_text(response.json()).strip()
+            if not text:
+                raise ValueError("AI returned no chat reply")
+            clear_last_error()
+            return text
+        except Exception as exc:
+            _set_error(
+                exc, f"text generation model={GEMINI_MODEL_TEXT} attempt={attempt + 1}/3",
+            )
+            retryable = isinstance(exc, httpx.TransportError) or (
+                isinstance(exc, httpx.HTTPStatusError)
+                and exc.response.status_code in {408, 500, 502, 503, 504}
+            )
+            if not retryable or attempt == 2:
+                break
+            if deadline - time.monotonic() <= 2 + attempt * 3:
+                break
+            _sleep_before_retry(attempt)
+    log.warning("Gemini text generation unavailable after recovery: model=%s", GEMINI_MODEL_TEXT)
+    return None
 
 
 def chat_reply(
@@ -498,6 +523,23 @@ def chat_reply(
     return generate_text(prompt)
 
 
+def _ai_lessons_block() -> str:
+    """Format persisted AI improvement notes from past flop reviews."""
+    try:
+        from . import playbook
+        lessons = playbook.get_ai_lessons(limit=8)
+    except Exception:
+        lessons = []
+    if not lessons:
+        return ""
+    bullets = "\n".join(f"- {note}" for note in lessons)
+    return (
+        "\nLessons noted from past videos that underperformed — actively apply these "
+        "improvements on this video:\n"
+        f"{bullets}\n"
+    )
+
+
 def propose_post_copy(moment: dict, transcript_hint: str = "") -> Optional[dict]:
     label = str(moment.get("label") or "Moment").strip()
     reason = str(moment.get("reason") or "").strip()
@@ -529,6 +571,7 @@ def propose_post_copy(moment: dict, transcript_hint: str = "") -> Optional[dict]
         f"Timestamp: {start:.1f}-{end:.1f}s\n"
         f"Why it hits: {reason or 'Strong standalone beat.'}\n"
         f"{transcript_hint or ''}"
+        f"{_ai_lessons_block()}"
     )
     data = _generate_json(prompt, schema, timeout_s=45.0)
     if not isinstance(data, dict):
@@ -721,7 +764,8 @@ def propose_video_moments(
         f"{max_moments} moments when the content supports it, but return fewer if only "
         "fewer sections are genuinely strong. Use exact timestamps from the video and "
         "keep moments tight enough for a short-form edit.\n"
-        f"{transcript_context}\n"
+        f"{transcript_context}"
+        f"{_ai_lessons_block()}\n"
         "Rate each moment's standalone strength from 0 to 100: how well it hooks a "
         "cold viewer, holds attention, and lands without the rest of the video. Be "
         "discriminating — reserve 85+ for genuinely strong beats and spread the rest "
@@ -765,6 +809,110 @@ def propose_video_moments(
         clear_last_error()
     rows = data.get("moments") if isinstance(data, dict) else None
     return _normalize_moment_rows(rows, span)
+
+
+def diagnose_flop(
+    *,
+    src_path: Optional[str],
+    views: int,
+    median: int,
+    likes: int = 0,
+    comments: int = 0,
+    transcript: Optional[list[dict]] = None,
+) -> Optional[dict]:
+    """Watch the actual video and review its YouTube analytics to explain in
+    plain English what went wrong (editing, camera/framing, lighting, audio,
+    delivery, scripting, or captions) and what to do instead. Also notes any
+    AI-side improvements (captions, cuts, titles, hashtags) for future videos.
+    """
+    if not available():
+        return None
+
+    transcript_lines = ""
+    if transcript:
+        transcript_lines = "\n".join(
+            f"[{float(seg.get('start', 0)):.1f}-{float(seg.get('end', 0)):.1f}] {seg.get('text', '')}"
+            for seg in transcript[:180]
+            if str(seg.get("text", "")).strip()
+        )
+    transcript_block = (
+        f"\nWhat is said in the video:\n{transcript_lines}\n" if transcript_lines else ""
+    )
+
+    stats_block = (
+        f"YouTube views after 24+ hours: {views}\n"
+        f"Channel median views: {median}\n"
+        f"Likes: {likes}, Comments: {comments}\n"
+    )
+
+    prompt = (
+        "Watch this video carefully from start to finish and look at its YouTube numbers.\n"
+        f"{stats_block}"
+        f"{transcript_block}\n"
+        "STRICT RULES:\n"
+        "- Do NOT judge, mention, or complain about the video's file name or title.\n"
+        "- Speak in plain, everyday English — like an honest friend who edits videos. "
+        "Do NOT use marketing buzzwords like 'curiosity gap', 'pattern interrupt', "
+        "'bounce rate', 'benefit-driven hook', or 'retention metrics'.\n"
+        "- Base every point on what you actually see and hear in the video: "
+        "how the first couple of seconds look and sound, the pacing and cuts, "
+        "camera framing and movement, lighting and background, audio clarity, "
+        "what the person says and how they say it, and any on-screen captions.\n\n"
+        "Return ONLY JSON with three lists:\n"
+        '- "reasons": 3 to 4 short, plain-English sentences saying what specifically held this video back from reaching people.\n'
+        '- "suggestions": 3 to 4 short, plain-English, practical things to change on a recut or the next shoot.\n'
+        '- "aiImprovements": 0 to 3 short, plain-English notes ONLY if something the AI editor did can be improved on future videos (such as caption readability/placement, cut start/end timing, moment choice, or post copy/hashtags). Leave empty [] if the issue was purely filming/lighting/delivery.'
+    )
+
+    schema = {
+        "type": "object",
+        "properties": {
+            "reasons": {"type": "array", "items": {"type": "string"}},
+            "suggestions": {"type": "array", "items": {"type": "string"}},
+            "aiImprovements": {"type": "array", "items": {"type": "string"}},
+        },
+        "required": ["reasons", "suggestions", "aiImprovements"],
+    }
+
+    watched_video = False
+    data = None
+    if src_path and os.path.isfile(src_path):
+        try:
+            review_path = ffmpeg.analysis_proxy(src_path)
+            uploaded = _upload_video_file(review_path, timeout_s=120.0)
+            active_file = _wait_file_active(uploaded, timeout_s=90.0) if uploaded else None
+            if active_file:
+                data = _generate_json_from_video_file(
+                    file_record=active_file,
+                    prompt=prompt,
+                    schema=schema,
+                    processing_mode="STATIC",
+                )
+                if isinstance(data, dict):
+                    watched_video = True
+        except Exception as exc:
+            log.warning("Gemini video flop diagnosis fell back to text: %s", exc)
+
+    if not isinstance(data, dict):
+        data = _generate_json(prompt, schema, timeout_s=45.0)
+
+    if not isinstance(data, dict):
+        return None
+
+    reasons = [str(r).strip() for r in (data.get("reasons") or []) if str(r).strip()]
+    suggestions = [str(s).strip() for s in (data.get("suggestions") or []) if str(s).strip()]
+    ai_improvements = [
+        str(item).strip() for item in (data.get("aiImprovements") or []) if str(item).strip()
+    ]
+    if not reasons and not suggestions:
+        return None
+
+    return {
+        "reasons": reasons[:5],
+        "suggestions": suggestions[:5],
+        "ai_improvements": ai_improvements[:3],
+        "watched_video": watched_video,
+    }
 
 
 def propose_moments(transcript: list[dict], span: float) -> Optional[list[dict]]:

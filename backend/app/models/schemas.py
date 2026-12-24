@@ -434,8 +434,19 @@ class AnalyticsPostItem(CamelModel):
     title: str
     hook: str
     views: int
-    verdict: Verdict
+    verdict: CheckVerdict
     url: Optional[str] = None
+    published_at: Optional[int] = None
+    review_ready_at: Optional[int] = None
+    likes: int = 0
+    comments: int = 0
+
+
+class FlopDiagnosisResponse(CamelModel):
+    reasons: list[str]
+    suggestions: list[str]
+    ai_improvements: list[str] = []
+    watched_video: bool = False
 
 
 class AnalyticsSummary(CamelModel):

@@ -10,8 +10,10 @@ import {
   Clock,
   Film,
   Lightbulb,
+  Loader2,
   Minus,
   Play,
+  Sparkles,
   TriangleAlert,
 } from "lucide-react";
 import Reveal from "@/components/motion/Reveal";
@@ -19,7 +21,10 @@ import { Stagger, StaggerItem } from "@/components/motion/Stagger";
 import { useReducedMotionSafe } from "@/components/motion/useReducedMotionSafe";
 import { DUR, EASE } from "@/lib/motion";
 import * as api from "@/api/client";
-import { formatWhen, type Project } from "@/lib/mockProjects";
+import { useAuth } from "@/context/AuthContext";
+import { loadAnalytics } from "@/lib/analyticsCache";
+import { formatWhen, loadProjects, saveProjects, type Project } from "@/lib/mockProjects";
+import type { AnalyticsData, FlopDiagnosis } from "@/types";
 import {
   CATEGORY_LABEL,
   SORT_LABEL,
@@ -29,20 +34,15 @@ import {
   loadOverrides,
   saveOverrides,
   sortHistory,
+  type HistoryFilter,
   type HistoryItem,
   type HistoryOverrides,
   type SortKey,
 } from "@/lib/mockHistory";
 
-type Filter = "all" | "posted" | "draft" | "leftover" | "flop";
-
-const FILTERS: Filter[] = ["all", "posted", "flop", "draft", "leftover"];
+const FILTERS: HistoryFilter[] = ["all", "hit", "mid", "flop", "pending", "draft"];
 const SORTS: SortKey[] = ["recent", "views", "worst"];
 
-/* Placeholder rows for the pre-load skeleton. Fixed, varied widths (no
-   randomness — `Math.random` is unavailable in this render path anyway) so the
-   list carries weight from the first paint rather than flashing the sparse
-   empty-state panel while `loadProjects()` runs in a post-mount effect. */
 const SKELETON_ROWS = [
   { name: "46%", meta: "30%" },
   { name: "38%", meta: "26%" },
@@ -55,52 +55,92 @@ const VERDICT_ICON = {
   hit: Check,
   mid: Minus,
   flop: TriangleAlert,
+  pending: Clock,
 } as const;
 
-function matches(item: HistoryItem, filter: Filter) {
+function matches(item: HistoryItem, filter: HistoryFilter) {
   if (filter === "all") return true;
-  if (filter === "flop") return item.verdict === "flop";
-  return item.category === filter;
+  if (filter === "draft") return item.category === "draft";
+  return item.verdict === filter;
 }
 
 export default function History() {
+  const { user } = useAuth();
   const router = useRouter();
   const reduced = useReducedMotionSafe();
   const [projects, setProjects] = useState<Project[]>([]);
+  const [analytics, setAnalytics] = useState<AnalyticsData | null>(null);
   const [overrides, setOverrides] = useState<HistoryOverrides>(emptyOverrides);
-  const [filter, setFilter] = useState<Filter>("all");
+  const [filter, setFilter] = useState<HistoryFilter>("all");
   const [sort, setSort] = useState<SortKey>("recent");
   const [openId, setOpenId] = useState<string | null>(null);
   const [menuId, setMenuId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState("");
   const [loaded, setLoaded] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [aiDiagnoses, setAiDiagnoses] = useState<Record<string, FlopDiagnosis>>({});
+  const [diagnosingIds, setDiagnosingIds] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
-    setProjects([]);
-    setOverrides(loadOverrides());
-    setLoaded(true);
-
-    api
-      .listProjects()
-      .then((backendProjects) => {
-        if (!backendProjects || backendProjects.length === 0) return;
-        const mapped: Project[] = backendProjects.map((bp) => ({
-          id: bp.id,
-          name: bp.name,
-          updatedAt: bp.updatedAt,
-          clips:
-            (bp.clips?.length || 0) +
-            (bp.takeSegments?.length > 1 ? bp.takeSegments.length : 0),
-          status: bp.status,
-          verdict: bp.verdict,
-          views: bp.views ?? undefined,
-          url: bp.postUrl ?? undefined,
-        }));
-        setProjects(mapped);
-      })
-      .catch(() => {});
+    const tick = window.setInterval(() => setNowMs(Date.now()), 60_000);
+    return () => window.clearInterval(tick);
   }, []);
+
+  useEffect(() => {
+    setOverrides(loadOverrides());
+    const cachedProjects = loadProjects();
+    if (cachedProjects.length > 0) {
+      setProjects(cachedProjects);
+      setLoaded(true);
+    }
+    let cancelled = false;
+
+    const loadProjectsList = (attempt: number) => {
+      api
+        .listProjects()
+        .then((backendProjects) => {
+          if (cancelled) return;
+          const mapped: Project[] = (backendProjects ?? []).map((bp) => ({
+            id: bp.id,
+            name: bp.name,
+            updatedAt: bp.updatedAt,
+            clips:
+              (bp.clips?.length || 0) +
+              (bp.takeSegments?.length > 1 ? bp.takeSegments.length : 0),
+            status: bp.postUrl ? bp.status : "draft",
+            verdict: bp.postUrl ? (bp.verdict ?? undefined) : undefined,
+            views: bp.postUrl ? (bp.views ?? undefined) : undefined,
+            url: bp.postUrl ?? undefined,
+            publishedAt: bp.postUrl ? (bp.createdAt ?? bp.updatedAt) : null,
+          }));
+          setProjects(mapped);
+          try {
+            saveProjects(mapped);
+          } catch {
+            /* ignore storage quota errors */
+          }
+          setLoaded(true);
+        })
+        .catch(() => {
+          if (cancelled) return;
+          if (attempt < 2) {
+            window.setTimeout(() => loadProjectsList(attempt + 1), 2000 * (attempt + 1));
+          } else {
+            setLoaded(true);
+          }
+        });
+    };
+    loadProjectsList(0);
+
+    const cancelAnalytics = loadAnalytics(user?.id, setAnalytics);
+
+    return () => {
+      cancelled = true;
+      cancelAnalytics();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id]);
 
   useEffect(() => {
     function close(e: MouseEvent) {
@@ -111,7 +151,39 @@ export default function History() {
     return () => document.removeEventListener("click", close);
   }, []);
 
-  const all = useMemo(() => buildHistory(projects, overrides), [projects, overrides]);
+  // Merge live YouTube views, verdicts, and 24h review timestamps from /api/analytics
+  // into matching projects so History always agrees with Home and Analytics.
+  const syncedProjects = useMemo(() => {
+    if (!analytics?.posts?.length) return projects;
+    const byUrl = new Map(
+      analytics.posts.filter((p) => p.url).map((p) => [p.url as string, p]),
+    );
+    const byId = new Map(analytics.posts.map((p) => [p.id, p]));
+    return projects.map((project) => {
+      const live =
+        (project.url ? byUrl.get(project.url) : undefined) ?? byId.get(project.id);
+      if (!live) return project;
+      return {
+        ...project,
+        views: live.views,
+        verdict: live.verdict,
+        publishedAt: live.publishedAt ?? project.publishedAt,
+        reviewReadyAt: live.reviewReadyAt ?? null,
+      };
+    });
+  }, [projects, analytics]);
+
+  const all = useMemo(
+    () =>
+      buildHistory(
+        syncedProjects,
+        overrides,
+        analytics?.summary?.median,
+        nowMs,
+        analytics?.posts ?? [],
+      ),
+    [syncedProjects, overrides, analytics?.summary?.median, nowMs, analytics?.posts],
+  );
   const shown = useMemo(
     () => sortHistory(all.filter((item) => matches(item, filter)), sort),
     [all, filter, sort],
@@ -119,15 +191,37 @@ export default function History() {
 
   const counts = useMemo(
     () =>
-      FILTERS.reduce<Record<Filter, number>>(
+      FILTERS.reduce<Record<HistoryFilter, number>>(
         (acc, key) => {
           acc[key] = all.filter((item) => matches(item, key)).length;
           return acc;
         },
-        { all: 0, posted: 0, draft: 0, leftover: 0, flop: 0 },
+        { all: 0, hit: 0, mid: 0, flop: 0, pending: 0, draft: 0 },
       ),
     [all],
   );
+
+  function toggleDiagnosis(item: HistoryItem) {
+    if (openId === item.id) {
+      setOpenId(null);
+      return;
+    }
+    setOpenId(item.id);
+    if (aiDiagnoses[item.id] || diagnosingIds[item.id]) return;
+
+    setDiagnosingIds((prev) => ({ ...prev, [item.id]: true }));
+    api
+      .diagnoseProject(item.id)
+      .then((res) => {
+        setAiDiagnoses((prev) => ({ ...prev, [item.id]: res }));
+      })
+      .catch(() => {
+        // Fallback diagnosis in render handles errors gracefully.
+      })
+      .finally(() => {
+        setDiagnosingIds((prev) => ({ ...prev, [item.id]: false }));
+      });
+  }
 
   function persistProjects(next: Project[]) {
     setProjects(next);
@@ -150,27 +244,21 @@ export default function History() {
     const item = all.find((entry) => entry.id === renamingId);
 
     if (name && item) {
-      if (item.category === "draft") {
-        persistProjects(
-          projects.map((project) =>
-            project.id === item.id
-              ? { ...project, name, updatedAt: Date.now() }
-              : project,
-          ),
-        );
-      } else {
-        persistOverrides({
-          ...overrides,
-          renamed: { ...overrides.renamed, [item.id]: name },
-        });
-      }
+      persistProjects(
+        projects.map((project) =>
+          project.id === item.id
+            ? { ...project, name, updatedAt: Date.now() }
+            : project,
+        ),
+      );
+      api.updateProject(item.id, { name }).catch(() => {});
     }
     setRenamingId(null);
   }
 
   function remove(item: HistoryItem) {
     setMenuId(null);
-    if (item.category === "draft") {
+    if (item.id.startsWith("proj_")) {
       persistProjects(projects.filter((project) => project.id !== item.id));
       api.deleteProject(item.id).catch(() => {});
     } else {
@@ -187,10 +275,10 @@ export default function History() {
     <main className="dash history">
       <Reveal as="header" className="dash__head">
         <div>
-          <h1>Everything you&apos;ve made</h1>
+          <h1>History</h1>
           <p>
-            Posted clips, tapes still in draft, and beats you cut but never used.
-            Flops carry a reason and a way out.
+            Published YouTube Shorts and projects still in draft. Videos are
+            reviewed 24 hours after upload.
           </p>
         </div>
         <Link href="/editor" className="btn btn--primary">
@@ -260,13 +348,14 @@ export default function History() {
         <Stagger className="hist__list" stagger={0.04} inView={false}>
           <AnimatePresence initial={false}>
             {shown.map((item) => {
-              const diagnosis = diagnoseFlop(item, all);
+              const isFlop = item.verdict === "flop";
+              const aiDiag = aiDiagnoses[item.id];
+              const isDiagnosing = Boolean(diagnosingIds[item.id]);
+              const diagnosis = aiDiag ?? diagnoseFlop(item, all);
               const open = openId === item.id;
-              const Icon = item.verdict
-                ? VERDICT_ICON[item.verdict]
-                : item.category === "draft"
-                  ? Film
-                  : Clock;
+              const Icon = item.verdict ? VERDICT_ICON[item.verdict] : Film;
+              const pillTone =
+                item.verdict === "pending" ? "draft" : (item.verdict ?? item.category);
 
               return (
                 <StaggerItem
@@ -277,7 +366,7 @@ export default function History() {
                 >
                   <div className="hist__row">
                     <span
-                      className={`row__icon is-${item.verdict ?? item.category}`}
+                      className={`row__icon is-${pillTone}`}
                       aria-hidden="true"
                     >
                       <Icon />
@@ -302,12 +391,12 @@ export default function History() {
                         {item.source}
                         {item.range ? ` · ${item.range}` : ""} · {formatWhen(item.updatedAt)}
                       </p>
-                      {diagnosis ? (
+                      {isFlop ? (
                         <button
                           type="button"
                           className={open ? "hist__why-toggle is-on" : "hist__why-toggle"}
                           aria-expanded={open}
-                          onClick={() => setOpenId(open ? null : item.id)}
+                          onClick={() => toggleDiagnosis(item)}
                         >
                           What went wrong
                           <ChevronDown className={open ? "hist__caret is-up" : "hist__caret"} />
@@ -324,7 +413,7 @@ export default function History() {
                       <div className="hist__views" aria-hidden="true" />
                     )}
 
-                    <span className={`pill is-${item.verdict ?? item.category}`}>
+                    <span className={`pill is-${pillTone}`}>
                       {item.status}
                     </span>
 
@@ -341,13 +430,7 @@ export default function History() {
                         <button
                           type="button"
                           className="btn btn--ghost hist__resume"
-                          onClick={() =>
-                            router.push(
-                              item.id.startsWith("proj_")
-                                ? `/editor?project=${item.id}`
-                                : "/editor",
-                            )
-                          }
+                          onClick={() => router.push(`/editor?project=${item.id}`)}
                         >
                           <Play /> Resume
                         </button>
@@ -424,7 +507,7 @@ export default function History() {
                   </div>
 
                   <AnimatePresence initial={false}>
-                    {open && diagnosis ? (
+                    {open && isFlop ? (
                       <motion.div
                         className="hist__why"
                         initial={{ height: 0, opacity: 0 }}
@@ -432,32 +515,110 @@ export default function History() {
                         exit={{ height: 0, opacity: 0 }}
                         transition={{ duration: DUR.base, ease: EASE }}
                       >
-                        <div className="hist__why-inner">
-                          <section>
-                            <h3>
-                              <TriangleAlert /> What went wrong
-                            </h3>
-                            <ul>
-                              {diagnosis.reasons.map((reason) => (
-                                <li key={reason}>{reason}</li>
-                              ))}
-                            </ul>
-                          </section>
+                        {isDiagnosing ? (
+                          <div
+                            className="hist__why-inner"
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              gap: "0.65rem",
+                              color: "var(--mute)",
+                              fontSize: "0.88rem",
+                            }}
+                          >
+                            <Loader2
+                              size={16}
+                              style={{ animation: "spin 1s linear infinite" }}
+                              aria-hidden="true"
+                            />
+                            <span>
+                              Watching the video and reviewing edit, videography,
+                              lighting, scripting, and YouTube analytics…
+                            </span>
+                          </div>
+                        ) : diagnosis ? (
+                          <div className="hist__why-inner">
+                            <section>
+                              <h3>
+                                <TriangleAlert /> What went wrong
+                              </h3>
+                              <ul>
+                                {diagnosis.reasons.map((reason) => (
+                                  <li key={reason}>{reason}</li>
+                                ))}
+                              </ul>
+                            </section>
 
-                          <section>
-                            <h3>
-                              <Lightbulb /> Try instead
-                            </h3>
-                            <ul>
-                              {diagnosis.suggestions.map((suggestion) => (
-                                <li key={suggestion}>{suggestion}</li>
-                              ))}
-                            </ul>
-                            <Link href="/editor" className="btn btn--primary btn--small">
-                              <Play /> Resume
-                            </Link>
-                          </section>
-                        </div>
+                            <section>
+                              <h3>
+                                <Lightbulb /> Try instead
+                              </h3>
+                              <ul>
+                                {diagnosis.suggestions.map((suggestion) => (
+                                  <li key={suggestion}>{suggestion}</li>
+                                ))}
+                              </ul>
+                              {aiDiag?.aiImprovements && aiDiag.aiImprovements.length > 0 ? (
+                                <div
+                                  style={{
+                                    marginTop: "0.7rem",
+                                    padding: "0.55rem 0.7rem",
+                                    borderRadius: "8px",
+                                    background: "rgba(255, 255, 255, 0.04)",
+                                    border: "1px solid var(--line)",
+                                    fontSize: "0.82rem",
+                                  }}
+                                >
+                                  <strong
+                                    style={{
+                                      display: "inline-flex",
+                                      alignItems: "center",
+                                      gap: "0.35rem",
+                                      marginBottom: "0.3rem",
+                                    }}
+                                  >
+                                    <Sparkles size={13} aria-hidden="true" />
+                                    Noted by AI for future videos
+                                  </strong>
+                                  <ul style={{ margin: 0, paddingLeft: "1.1rem" }}>
+                                    {aiDiag.aiImprovements.map((note) => (
+                                      <li key={note}>{note}</li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              ) : null}
+                              <div
+                                style={{
+                                  display: "flex",
+                                  alignItems: "center",
+                                  gap: "0.75rem",
+                                  marginTop: "0.65rem",
+                                }}
+                              >
+                                <Link
+                                  href={`/editor?project=${item.id}`}
+                                  className="btn btn--primary btn--small"
+                                >
+                                  <Play /> Resume
+                                </Link>
+                                {aiDiag?.watchedVideo ? (
+                                  <span
+                                    style={{
+                                      display: "inline-flex",
+                                      alignItems: "center",
+                                      gap: "0.3rem",
+                                      fontSize: "0.75rem",
+                                      color: "var(--mute)",
+                                    }}
+                                  >
+                                    <Sparkles size={13} aria-hidden="true" />
+                                    AI watched video &amp; analytics
+                                  </span>
+                                ) : null}
+                              </div>
+                            </section>
+                          </div>
+                        ) : null}
                       </motion.div>
                     ) : null}
                   </AnimatePresence>

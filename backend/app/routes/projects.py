@@ -1,11 +1,14 @@
 """Projects and history management for Encore — per-user isolated."""
 
+import asyncio
 import json
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
-from ..db import get_db
+from ..db import SessionLocal, get_db
 from ..dependencies import get_user_id
 from ..models.user import Project as DBProject
 from ..models.schemas import (
@@ -17,6 +20,7 @@ from ..models.schemas import (
 from .. import storage
 
 router = APIRouter()
+_PROJECT_READ_TIMEOUT = 3
 
 
 def _verified_status(status: str | None, post_id: str | None, post_url: str | None) -> str:
@@ -79,6 +83,45 @@ def _db_to_response(db_proj: DBProject) -> ProjectResponse:
     )
 
 
+def _cache_project(project: ProjectResponse, user_id: Optional[str]) -> ProjectResponse:
+    """Keep a complete, current snapshot for restoring during a slow DB read."""
+    record = {**project.model_dump(by_alias=True), "userId": user_id}
+    with storage._LOCK:
+        existing = storage.get_project(project.id)
+        if existing and user_id and existing.get("userId") and existing["userId"] != user_id:
+            raise HTTPException(status_code=404, detail="Project not found")
+        if existing and int(existing.get("updatedAt", 0)) > project.updated_at:
+            return _storage_to_response(existing)
+        if existing:
+            storage.update_project(project.id, record)
+        else:
+            storage.save_project(record)
+    return project
+
+
+def _read_project(project_id: str, user_id: Optional[str]) -> Optional[ProjectResponse]:
+    # This session belongs to the background read; a request timeout must not
+    # close its connection while it is still querying.
+    with SessionLocal() as db:
+        if db.get_bind().dialect.name == "postgresql":
+            db.execute(text("SET LOCAL statement_timeout = '5s'"))
+        query = db.query(DBProject).filter(DBProject.id == project_id)
+        if user_id:
+            query = query.filter(DBProject.user_id == user_id)
+        found = query.first()
+        return _cache_project(_db_to_response(found), found.user_id) if found else None
+
+
+def _read_projects(user_id: Optional[str]) -> list[ProjectResponse]:
+    with SessionLocal() as db:
+        if db.get_bind().dialect.name == "postgresql":
+            db.execute(text("SET LOCAL statement_timeout = '5s'"))
+        query = db.query(DBProject)
+        if user_id:
+            query = query.filter(DBProject.user_id == user_id)
+        return [_cache_project(_db_to_response(row), row.user_id) for row in query.order_by(DBProject.updated_at.desc()).all()]
+
+
 @router.post("", response_model=ProjectResponse)
 def save_or_create_project(
     payload: ProjectCreate,
@@ -121,7 +164,7 @@ def save_or_create_project(
             existing.updated_at = now
             db.commit()
             db.refresh(existing)
-            return _db_to_response(existing)
+            return _cache_project(_db_to_response(existing), user_id)
         else:
             db_proj = DBProject(
                 id=proj_id,
@@ -146,7 +189,7 @@ def save_or_create_project(
             db.add(db_proj)
             db.commit()
             db.refresh(db_proj)
-            return _db_to_response(db_proj)
+            return _cache_project(_db_to_response(db_proj), user_id)
     except Exception:
         db.rollback()
 
@@ -172,6 +215,8 @@ def save_or_create_project(
         "updatedAt": now,
     }
     existing_store = storage.get_project(proj_id)
+    if existing_store and user_id and existing_store.get("userId") and existing_store["userId"] != user_id:
+        raise HTTPException(status_code=404, detail="Project not found")
     if existing_store:
         storage.update_project(proj_id, storage_dict)
     else:
@@ -181,20 +226,19 @@ def save_or_create_project(
 
 
 @router.get("", response_model=list[ProjectResponse])
-def list_projects(
-    db: Session = Depends(get_db),
+async def list_projects(
     user_id: Optional[str] = Depends(get_user_id),
 ) -> list[ProjectResponse]:
     """List projects for this user only, ordered by most recently updated."""
     try:
-        q = db.query(DBProject)
-        if user_id:
-            q = q.filter(DBProject.user_id == user_id)
-        db_projs = q.order_by(DBProject.updated_at.desc()).all()
+        db_projs = await asyncio.wait_for(asyncio.to_thread(_read_projects, user_id), timeout=_PROJECT_READ_TIMEOUT)
         if db_projs:
-            return [_db_to_response(p) for p in db_projs]
-    except Exception:
-        pass
+            return db_projs
+    except (TimeoutError, SQLAlchemyError, OSError):
+        stored = [p for p in storage.list_projects() if not user_id or p.get("userId") == user_id]
+        if not stored:
+            raise HTTPException(status_code=503, detail="Projects are temporarily unavailable. Please try again.")
+        return [_storage_to_response(p) for p in stored]
 
     # Fallback: filter JSON store by userId
     stored = storage.list_projects()
@@ -204,24 +248,23 @@ def list_projects(
 
 
 @router.get("/{project_id}", response_model=ProjectResponse)
-def get_project(
+async def get_project(
     project_id: str,
-    db: Session = Depends(get_db),
     user_id: Optional[str] = Depends(get_user_id),
 ) -> ProjectResponse:
     """Get a single project — only if it belongs to this user."""
+    unavailable = False
     try:
-        q = db.query(DBProject).filter(DBProject.id == project_id)
-        if user_id:
-            q = q.filter(DBProject.user_id == user_id)
-        db_proj = q.first()
-        if db_proj:
-            return _db_to_response(db_proj)
-    except Exception:
-        pass
+        found = await asyncio.wait_for(asyncio.to_thread(_read_project, project_id, user_id), timeout=_PROJECT_READ_TIMEOUT)
+        if found:
+            return found
+    except (TimeoutError, SQLAlchemyError, OSError):
+        unavailable = True
 
     stored = storage.get_project(project_id)
     if not stored:
+        if unavailable:
+            raise HTTPException(status_code=503, detail="The saved project is temporarily unavailable. Please try again.")
         raise HTTPException(status_code=404, detail="Project not found")
     if user_id and stored.get("userId") and stored["userId"] != user_id:
         raise HTTPException(status_code=404, detail="Project not found")
@@ -308,8 +351,7 @@ def update_project(
             db_proj.updated_at = now
             db.commit()
             db.refresh(db_proj)
-            storage.update_project(project_id, patch)
-            return _db_to_response(db_proj)
+            return _cache_project(_db_to_response(db_proj), user_id)
     except Exception:
         db.rollback()
 

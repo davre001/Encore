@@ -8,6 +8,7 @@ import type {
   CaptionTrack,
   Clip,
   Decision,
+  FlopDiagnosis,
   Message,
   MindMemory,
   MindTransport,
@@ -86,6 +87,7 @@ async function handleResponse<T>(res: Response): Promise<T> {
 export type RecoveryOptions = {
   onNotice?: (message: string | null) => void;
   shouldStop?: () => boolean;
+  timeoutMs?: number;
 };
 
 /** Only use for reads or operations the server can safely deduplicate. */
@@ -108,6 +110,9 @@ export async function withNetworkRecovery<T>(
   try {
     for (;;) {
       if (options.shouldStop?.()) throw new DOMException("Stopped by user.", "AbortError");
+      if (options.timeoutMs !== undefined && Date.now() - started >= options.timeoutMs) {
+        throw new Error("Connection timed out. Please try again.");
+      }
       try {
         const result = await operation();
         return result;
@@ -131,6 +136,7 @@ async function fetchWithTimeout(
   input: RequestInfo | URL,
   init: RequestInit,
   timeoutMs: number,
+  timeoutMessage = "Upload timed out. Check your connection and try again.",
 ): Promise<Response> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
@@ -138,7 +144,7 @@ async function fetchWithTimeout(
     return await fetch(input, { ...init, signal: controller.signal });
   } catch (error) {
     if (error instanceof DOMException && error.name === "AbortError") {
-      throw new Error("Upload timed out. Check your connection and try again.");
+      throw new Error(timeoutMessage);
     }
     throw error;
   } finally {
@@ -550,11 +556,14 @@ export async function disconnectYouTube(): Promise<YouTubeStatus> {
 }
 
 /** List one project's chat thread. */
-export async function listMessages(threadId: string): Promise<Message[]> {
-  const res = await fetch(`${API}/messages/${encodeURIComponent(threadId)}`, {
-    headers: userHeaders(),
-  });
-  return handleResponse<Message[]>(res);
+export async function listMessages(threadId: string, recovery?: RecoveryOptions): Promise<Message[]> {
+  const load = async () => {
+    const res = await fetchWithTimeout(`${API}/messages/${encodeURIComponent(threadId)}`, {
+      headers: userHeaders(), cache: "no-store",
+    }, 30_000, "Chat history timed out. Check your connection and try again.");
+    return handleResponse<Message[]>(res);
+  };
+  return recovery ? withNetworkRecovery(load, recovery) : load();
 }
 export const getMessages = listMessages;
 
@@ -769,6 +778,17 @@ export async function deleteProject(
 export async function getAnalytics(): Promise<AnalyticsData> {
   const res = await fetch(`${API}/analytics`, { headers: userHeaders() });
   return handleResponse<AnalyticsData>(res);
+}
+
+export async function diagnoseProject(projectId: string): Promise<FlopDiagnosis> {
+  const res = await fetch(
+    `${API}/analytics/diagnose/${encodeURIComponent(projectId)}`,
+    {
+      method: "POST",
+      headers: userHeaders(),
+    },
+  );
+  return handleResponse<FlopDiagnosis>(res);
 }
 
 export async function getPlaybook(): Promise<PlaybookRow[]> {

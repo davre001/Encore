@@ -11,6 +11,9 @@ import type {
   Moment,
   Video,
 } from "@/types";
+import { Message as ChatMessage, MessageContent, MessageAvatar } from "@/components/ui/message";
+import { useAuth } from "@/context/AuthContext";
+import { WeaveSpinner } from "@/components/ui/weave-spinner";
 import type { ToolId } from "@/components/editor/ToolRail";
 import { formatSpan, formatTime } from "@/lib/timecode";
 
@@ -235,6 +238,7 @@ function MomentPreview({
 }
 
 export default function ToolPanel(props: ToolPanelProps) {
+  const { user } = useAuth();
   const { tool, video, busy, clips, selectedClipId } = props;
   const askInputRef = useRef<HTMLInputElement>(null);
 
@@ -701,24 +705,28 @@ export default function ToolPanel(props: ToolPanelProps) {
                     {message.text}
                   </p>
                 ) : (
-                  <p
-                    key={message.id}
-                    className={`cut__bubble cut__bubble--${message.role}`}
-                  >
-                    <span className="cut__bubble-meta">
-                      <b>{message.role === "mind" ? "Encore" : "You"}</b>
-                      <time dateTime={new Date(message.createdAt).toISOString()}>
-                        {formatMessageTime(message.createdAt)}
-                      </time>
-                    </span>
-                    <span className="cut__bubble-text">{linkify(message.text)}</span>
-                  </p>
+                  <ChatMessage key={message.id} from={message.role === "you" ? "user" : "assistant"} className="py-1.5">
+                    <MessageContent className="gap-1.5 px-3 py-2 text-[13px] leading-relaxed">
+                      <div className="flex items-center justify-between gap-3 text-[10px] opacity-65">
+                        <b>{message.role === "mind" ? "Encore" : "You"}</b>
+                        <time className="shrink-0 tabular-nums" dateTime={new Date(message.createdAt).toISOString()}>
+                          {formatMessageTime(message.createdAt)}
+                        </time>
+                      </div>
+                      <div className="whitespace-pre-wrap [overflow-wrap:anywhere]">{linkify(message.text)}</div>
+                    </MessageContent>
+                    <MessageAvatar
+                      src={message.role === "you" ? user?.picture || "" : ""}
+                      name={message.role === "you" ? user?.name || "You" : "Encore"}
+                      aria-hidden="true"
+                    />
+                  </ChatMessage>
                 ),
               )}
               {props.chatBusy ? (
-                <p className="cut__thinking" aria-live="polite">
-                  Thinking...
-                </p>
+                <div className="cut__thinking">
+                  <WeaveSpinner />
+                </div>
               ) : null}
             </div>
             <form
@@ -761,7 +769,7 @@ export default function ToolPanel(props: ToolPanelProps) {
                 ref={askInputRef}
                 value={props.prompt}
                 onChange={(event) => props.onPrompt(event.target.value)}
-                placeholder={chatLocked ? "Thinking..." : "Ask Encore..."}
+                placeholder={chatLocked ? "Waiting for response..." : "Ask Encore..."}
                 aria-label="Ask Encore"
                 disabled={chatLocked}
               />

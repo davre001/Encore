@@ -31,7 +31,7 @@ if raw_url:
     ):
         raw_url = raw_url.replace("postgresql+psycopg://", "postgresql+psycopg2://", 1)
     db_url = raw_url
-    connect_args = {}
+    connect_args = {"connect_timeout": 5} if db_url.startswith("postgresql") else {}
 else:
     # Safe default: local SQLite database in data directory
     os.makedirs(DATA_DIR, exist_ok=True)
@@ -44,6 +44,7 @@ try:
         db_url,
         connect_args=connect_args,
         pool_pre_ping=True,
+        **({"pool_timeout": 5} if db_url.startswith("postgresql") else {}),
     )
 except Exception as e:
     logger.warning(f"Could not connect to configured DATABASE_URL ({e}), falling back to SQLite.")

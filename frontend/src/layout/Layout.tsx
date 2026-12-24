@@ -39,7 +39,7 @@ export default function Layout({ children }: LayoutProps) {
      * check `useReducedMotionSafe()` themselves.
      */
     <MotionConfig reducedMotion="user">
-      <div className={showChrome ? "shell" : "shell shell--bare"}>
+      <div className={`${showChrome ? "shell" : "shell shell--bare"}${BARE_ROUTES.has(pathname) ? "" : " in-app-theme"}`}>
         {showChrome ? <Navbar /> : null}
         <div className="shell__body">{children}</div>
       </div>

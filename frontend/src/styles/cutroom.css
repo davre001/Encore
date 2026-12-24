@@ -68,6 +68,25 @@
   min-width: 0;
 }
 
+.cut__home {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  flex-shrink: 0;
+  min-height: 2.5rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid #ffffff18;
+  border-radius: 0.65rem;
+  background: transparent;
+  color: #c6c6cd;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+.cut__home:hover { background: #ffffff09; color: #fff; }
+.cut__home:focus-visible { outline: 2px solid #a5b4fc; outline-offset: 3px; }
+.cut__home svg { width: 1rem; height: 1rem; }
+
 .cut__slate-name {
   display: inline-flex;
   align-items: center;

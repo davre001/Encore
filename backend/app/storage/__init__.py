@@ -235,9 +235,15 @@ def save_youtube_connection(user_id: str, record: dict) -> dict:
     return saved
 
 
-def delete_youtube_connection(user_id: str) -> None:
+def delete_youtube_connection(user_id: str, *, expected_refresh_token: Optional[str] = None) -> None:
     with _LOCK:
-        rows = [r for r in _read("youtube_connections") if r.get("userId") != user_id]
+        rows = [
+            r for r in _read("youtube_connections")
+            if not (
+                r.get("userId") == user_id
+                and (expected_refresh_token is None or r.get("refreshToken") == expected_refresh_token)
+            )
+        ]
         _write("youtube_connections", rows)
 
 

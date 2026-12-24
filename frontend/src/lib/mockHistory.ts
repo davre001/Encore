@@ -1,39 +1,32 @@
-import {
-  ANALYTICS_MEDIAN,
-  analyticsPosts,
-  leftovers,
-  playbook,
-} from "./mockAnalytics";
 import { loadProjects, type Project } from "./mockProjects";
+import type { AnalyticsPostItem } from "@/types";
 
-export type HistoryCategory = "posted" | "draft" | "leftover";
+export const REVIEW_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+export type HistoryCategory = "posted" | "draft";
+export type HistoryFilter = "all" | "hit" | "mid" | "flop" | "pending" | "draft";
 
 export type HistoryItem = {
   id: string;
   title: string;
   source: string;
   category: HistoryCategory;
-  /** Human-readable state shown in the pill. */
+  /** Human-readable state shown in the pill (hit/mid/flop, "Review in ...", or "draft"). */
   status: string;
   updatedAt: number;
   median: number;
   views?: number;
-  verdict?: "hit" | "mid" | "flop";
+  verdict?: "hit" | "mid" | "flop" | "pending";
   hook?: string;
   url?: string;
   clips?: number;
   range?: string;
+  publishedAt?: number | null;
+  reviewReadyAt?: number | null;
 };
 
 const OVERRIDES_KEY = "encore.historyOverrides";
 
-/**
- * Renames and deletions for items that have no store of their own.
- *
- * Drafts and posted cuts are real `Project` records, so those edits go through
- * `saveProjects` and stay in sync with Home. Anything History surfaces without
- * a backing record keeps its edits here instead of losing them on reload.
- */
 export type HistoryOverrides = {
   hidden: string[];
   renamed: Record<string, string>;
@@ -57,52 +50,199 @@ export function saveOverrides(next: HistoryOverrides) {
   localStorage.setItem(OVERRIDES_KEY, JSON.stringify(next));
 }
 
+function computeMedian(values: number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1
+    ? sorted[mid]
+    : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
+}
+
 /**
- * One list spanning everything a creator has made: published clips and tapes
- * still in draft.
- *
- * Built entirely from the creator's own `Project` records — the same source Home
- * and Analytics read — so the three views can never disagree, and a fresh
- * account gets an empty list rather than someone else's demo tapes.
+ * Conclude a mature (24h+) post as hit, mid, or flop so no post past 24 hours
+ * is left sitting as just "posted" without a verdict.
+ */
+function concludeVerdict(views: number, median: number): "hit" | "mid" | "flop" {
+  const ref = median > 0 ? median : 4100;
+  if (views >= ref * 2) return "hit";
+  if (views < ref * 0.4) return "flop";
+  return "mid";
+}
+
+export function formatReviewCountdown(reviewReadyAt: number, nowMs: number): string {
+  const remaining = Math.max(0, reviewReadyAt - nowMs);
+  const totalMins = Math.ceil(remaining / 60_000);
+  if (totalMins <= 1) return "Review in <1m";
+  const hours = Math.floor(totalMins / 60);
+  const mins = totalMins % 60;
+  if (hours <= 0) return `Review in ${mins}m`;
+  if (mins === 0) return `Review in ${hours}h`;
+  return `Review in ${hours}h ${mins}m`;
+}
+
+/**
+ * One list spanning everything a creator has made: published Shorts (with 24h
+ * review countdown or concluded hit/mid/flop verdict) and projects still in draft.
  */
 export function buildHistory(
   projects: Project[] = loadProjects(),
   overrides: HistoryOverrides = emptyOverrides,
+  liveMedian?: number,
+  nowMs: number = Date.now(),
+  analyticsPosts: AnalyticsPostItem[] = [],
 ): HistoryItem[] {
-  const rows: HistoryItem[] = projects.map((project) => {
-    const isVerifiedPosted =
-      Boolean(project.url) ||
-      project.verdict !== undefined ||
-      project.status === "checked" ||
-      (project.status === "posted" && project.views !== undefined);
+  const postedViews = analyticsPosts.length > 0
+    ? analyticsPosts.map((p) => Number(p.views || 0))
+    : projects
+        .filter((p) => p.url && p.views !== undefined && p.views !== null)
+        .map((p) => Number(p.views));
+  const median =
+    typeof liveMedian === "number" && liveMedian > 0
+      ? liveMedian
+      : computeMedian(postedViews);
+
+  // Deduplicate posted projects that point to the same YouTube URL (keep the
+  // most recently updated project row) so one YouTube upload is never counted
+  // twice in History.
+  const dedupedProjects: Project[] = [];
+  const seenPostedUrls = new Set<string>();
+  const sortedProjects = [...projects].sort((a, b) => b.updatedAt - a.updatedAt);
+  for (const project of sortedProjects) {
+    const cleanUrl = project.url?.trim() || "";
+    if (cleanUrl) {
+      if (seenPostedUrls.has(cleanUrl)) continue;
+      seenPostedUrls.add(cleanUrl);
+    }
+    dedupedProjects.push(project);
+  }
+
+  const rows: HistoryItem[] = dedupedProjects.map((project) => {
+    // Only a project with a real published URL is posted. Unfinished, quitted,
+    // or draft projects (even if they carry a stale null verdict or 0 views)
+    // must ALWAYS stay drafts and NEVER be graded as flop/mid/hit.
+    const isVerifiedPosted = Boolean(project.url && project.url.trim().length > 0);
+
+    const clipLabel =
+      project.clips === 1 ? "1 clip cut" : `${project.clips} clips cut`;
 
     if (isVerifiedPosted) {
+      const publishedAt = project.publishedAt ?? project.updatedAt;
+      const reviewReadyAt =
+        project.reviewReadyAt ??
+        (publishedAt ? publishedAt + REVIEW_WINDOW_MS : null);
+      const under24h =
+        project.verdict === "pending" ||
+        (reviewReadyAt !== null && nowMs < reviewReadyAt);
+
+      if (under24h && reviewReadyAt) {
+        return {
+          id: project.id,
+          title: project.name,
+          source: clipLabel,
+          category: "posted",
+          status: formatReviewCountdown(reviewReadyAt, nowMs),
+          updatedAt: project.updatedAt,
+          median,
+          views: project.views ?? 0,
+          verdict: "pending",
+          url: project.url,
+          clips: project.clips,
+          publishedAt,
+          reviewReadyAt,
+        };
+      }
+
+      const views = project.views ?? 0;
+      const concluded: "hit" | "mid" | "flop" =
+        project.verdict === "hit" ||
+        project.verdict === "mid" ||
+        project.verdict === "flop"
+          ? project.verdict
+          : concludeVerdict(views, median);
+
       return {
         id: project.id,
         title: project.name,
-        source: `${project.clips} clips cut`,
+        source: clipLabel,
         category: "posted",
-        status: project.verdict ?? "posted",
+        status: concluded,
         updatedAt: project.updatedAt,
-        median: ANALYTICS_MEDIAN,
-        views: project.views,
-        verdict: project.verdict,
+        median,
+        views,
+        verdict: concluded,
         url: project.url,
         clips: project.clips,
+        publishedAt,
+        reviewReadyAt: null,
       };
     }
 
     return {
       id: project.id,
       title: project.name,
-      source: `${project.clips} clips cut`,
+      source: clipLabel,
       category: "draft",
       status: "draft",
       updatedAt: project.updatedAt,
-      median: ANALYTICS_MEDIAN,
+      median,
       clips: project.clips,
     };
   });
+
+  // Include any live YouTube uploads from /api/analytics that don't have a
+  // matching Project row, so History's uploaded count always equals Analytics.
+  for (const post of analyticsPosts) {
+    const cleanUrl = post.url?.trim() || "";
+    if (cleanUrl && seenPostedUrls.has(cleanUrl)) continue;
+    if (cleanUrl) seenPostedUrls.add(cleanUrl);
+
+    const publishedAt = post.publishedAt ?? nowMs;
+    const reviewReadyAt =
+      post.reviewReadyAt ??
+      (publishedAt ? publishedAt + REVIEW_WINDOW_MS : null);
+    const under24h =
+      post.verdict === "pending" ||
+      (reviewReadyAt !== null && nowMs < reviewReadyAt);
+
+    if (under24h && reviewReadyAt) {
+      rows.push({
+        id: post.id,
+        title: post.title,
+        source: "YouTube Short",
+        category: "posted",
+        status: formatReviewCountdown(reviewReadyAt, nowMs),
+        updatedAt: publishedAt,
+        median,
+        views: post.views,
+        verdict: "pending",
+        url: cleanUrl || undefined,
+        publishedAt,
+        reviewReadyAt,
+      });
+    } else {
+      const concluded: "hit" | "mid" | "flop" =
+        post.verdict === "hit" ||
+        post.verdict === "mid" ||
+        post.verdict === "flop"
+          ? post.verdict
+          : concludeVerdict(post.views, median);
+      rows.push({
+        id: post.id,
+        title: post.title,
+        source: "YouTube Short",
+        category: "posted",
+        status: concluded,
+        updatedAt: publishedAt,
+        median,
+        views: post.views,
+        verdict: concluded,
+        url: cleanUrl || undefined,
+        publishedAt,
+        reviewReadyAt: null,
+      });
+    }
+  }
 
   return rows
     .filter((item) => !overrides.hidden.includes(item.id))
@@ -116,14 +256,12 @@ export function buildHistory(
 export type Diagnosis = {
   reasons: string[];
   suggestions: string[];
+  watchedVideo?: boolean;
 };
 
 /**
- * Why a clip flopped, and what to try instead.
- *
- * Every line is derived from data the app already holds — the views/median
- * ratio, the hook's hit rate in the playbook, repeated hooks in the same week,
- * and the unused leftovers — so nothing here is invented.
+ * Fallback diagnosis when the AI endpoint is unavailable — strictly derived
+ * from real YouTube numbers (never mock data).
  */
 export function diagnoseFlop(
   item: HistoryItem,
@@ -134,71 +272,43 @@ export function diagnoseFlop(
   const reasons: string[] = [];
   const suggestions: string[] = [];
 
-  const share = Math.round((item.views / item.median) * 100);
-  reasons.push(
-    share < 40
-      ? `Landed at ${share}% of your ${item.median.toLocaleString()} median — below the 40% flop line.`
-      : `Landed at ${share}% of your ${item.median.toLocaleString()} median — short of the pack.`,
+  if (item.median > 0) {
+    const share = Math.round((item.views / item.median) * 100);
+    reasons.push(
+      `Reached ${item.views.toLocaleString()} views (${share}% of your ${item.median.toLocaleString()} median).`,
+    );
+  } else {
+    reasons.push(
+      `Recorded ${item.views.toLocaleString()} views on YouTube after 24 hours.`,
+    );
+  }
+
+  const postedWithViews = all.filter(
+    (other) => other.id !== item.id && other.category === "posted" && (other.views ?? 0) > 0,
   );
-
-  const style = playbook.find((row) => row.style.toLowerCase().startsWith(
-    (item.hook ?? "").toLowerCase(),
-  ));
-  if (style && style.hitRate < 0.4) {
-    reasons.push(
-      `“${style.style}” converts ${Math.round(style.hitRate * 100)}% across ${style.sample} posts — your weakest style.`,
+  if (postedWithViews.length > 0) {
+    const strongest = postedWithViews.reduce((top, cur) =>
+      (cur.views ?? 0) > (top.views ?? 0) ? cur : top,
     );
-  } else if (!style && item.hook) {
-    reasons.push(
-      `“${item.hook}” is not in your playbook yet — no evidence this style lands for you.`,
+    suggestions.push(
+      `Compare pacing with your top Short “${strongest.title}” (${(strongest.views ?? 0).toLocaleString()} views).`,
     );
   }
 
-  const repeat = all.find(
-    (other) =>
-      other.id !== item.id &&
-      other.category === "posted" &&
-      other.hook === item.hook &&
-      other.updatedAt < item.updatedAt,
+  suggestions.push(
+    "Re-open this project in the editor to tighten the first 2 seconds or pick a stronger moment.",
   );
-  if (repeat) {
-    reasons.push(
-      `You already ran a ${item.hook?.toLowerCase()} hook on “${repeat.title}” — the second one split the same audience.`,
-    );
-  }
-
-  if (playbook.length > 0) {
-    const best = playbook.reduce((top, row) => (row.hitRate > top.hitRate ? row : top));
-    suggestions.push(
-      `Recut with a ${best.style.toLowerCase()} open — ${Math.round(best.hitRate * 100)}% hit rate for you.`,
-    );
-  }
-
-  const spare = leftovers[0];
-  if (spare) {
-    suggestions.push(
-      `Ship “${spare.label}” (${spare.range}) instead of re-cropping this beat.`,
-    );
-  }
-
-  if (analyticsPosts.length > 0) {
-    const strongest = analyticsPosts.reduce((top, post) =>
-      post.views > top.views ? post : top,
-    );
-    suggestions.push(
-      `Your strongest slot this week was ${strongest.day} at ${strongest.views.toLocaleString()} views.`,
-    );
-  }
 
   return { reasons, suggestions };
 }
 
-export const CATEGORY_LABEL: Record<HistoryCategory | "all" | "flop", string> = {
+export const CATEGORY_LABEL: Record<HistoryFilter, string> = {
   all: "Everything",
-  posted: "Posted",
+  hit: "Hits",
+  mid: "Mid",
+  flop: "Flop",
+  pending: "Reviewing",
   draft: "Drafts",
-  leftover: "Leftovers",
-  flop: "Flops",
 };
 
 export type SortKey = "recent" | "views" | "worst";

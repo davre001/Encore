@@ -6,10 +6,12 @@ export type Project = {
   updatedAt: number;
   clips: number;
   status: ProjectStatus;
-  /** Set once the project's cut has been posted & checked. */
-  verdict?: "hit" | "mid" | "flop";
+  /** Set once the project's cut has been posted & checked (after 24h). */
+  verdict?: "hit" | "mid" | "flop" | "pending";
   views?: number;
   url?: string;
+  publishedAt?: number | null;
+  reviewReadyAt?: number | null;
 };
 
 const STORAGE_KEY = "encore.projects";

@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import os
 import time
+from datetime import datetime
 from functools import partial
 from typing import Optional
 
 try:
     from google.auth.transport.requests import Request
-    from google.auth.exceptions import TransportError
+    from google.auth.exceptions import RefreshError, TransportError
     from google_auth_httplib2 import AuthorizedHttp
     from google.oauth2.credentials import Credentials
     from googleapiclient.discovery import build
@@ -30,6 +31,9 @@ except ImportError:  # optional dependency in local dev
     TransportError = ServerNotFoundError = OSError
     AuthorizedHttp = Http = None
 
+    class RefreshError(Exception):
+        pass
+
 from .. import storage
 from ..config import (
     ANALYTICS_MEDIAN,
@@ -42,6 +46,26 @@ SCOPES = [
     "https://www.googleapis.com/auth/youtube.upload",
     "https://www.googleapis.com/auth/youtube.readonly",
 ]
+
+
+class YouTubeConnectionExpired(RuntimeError):
+    """Google rejected the channel authorization; OAuth consent is required."""
+
+
+def _handle_refresh_error(exc: RefreshError, refresh_token: str, user_id: Optional[str]) -> None:
+    invalid_grant = any(
+        (isinstance(arg, dict) and arg.get("error") == "invalid_grant")
+        or (isinstance(arg, str) and arg.partition(":")[0].strip() == "invalid_grant")
+        for arg in exc.args
+    )
+    if not invalid_grant or getattr(exc, "retryable", False):
+        return
+    if user_id:
+        # A concurrent OAuth callback may already have saved a new token.
+        storage.delete_youtube_connection(user_id, expected_refresh_token=refresh_token)
+    raise YouTubeConnectionExpired(
+        "Your YouTube connection has expired. Reconnect your YouTube channel in Settings before posting."
+    ) from exc
 
 
 def _refresh_token_for_user(user_id: Optional[str]) -> str:
@@ -59,7 +83,7 @@ def connected(user_id: Optional[str] = None) -> bool:
     )
 
 
-def _service(refresh_token: str):
+def _service(refresh_token: str, user_id: Optional[str] = None):
     if not (Request and Credentials and build):
         raise RuntimeError("YouTube upload dependencies are not installed.")
     credentials = Credentials(
@@ -70,8 +94,16 @@ def _service(refresh_token: str):
         client_secret=YOUTUBE_CLIENT_SECRET,
         scopes=SCOPES,
     )
-    credentials.refresh(partial(Request(), timeout=30))
-    return build("youtube", "v3", http=AuthorizedHttp(credentials, http=Http(timeout=30)))
+    try:
+        credentials.refresh(partial(Request(), timeout=30))
+    except RefreshError as exc:
+        _handle_refresh_error(exc, refresh_token, user_id)
+        raise
+    transport = Http(timeout=30)
+    # YouTube uses 308 for resumable upload progress, without a Location header.
+    # Let googleapiclient handle it instead of following it as an HTTP redirect.
+    transport.redirect_codes = transport.redirect_codes - {308}
+    return build("youtube", "v3", http=AuthorizedHttp(credentials, http=transport))
 
 
 def publish(clip: dict, src_path: Optional[str] = None, user_id: Optional[str] = None, on_progress=None) -> dict:
@@ -106,7 +138,7 @@ def publish(clip: dict, src_path: Optional[str] = None, user_id: Optional[str] =
     disconnected_at = None
     while service is None:
         try:
-            service = _service(refresh_token)
+            service = _service(refresh_token, user_id)
         except (OSError, TransportError, ServerNotFoundError):
             if disconnected_at is None:
                 disconnected_at = time.monotonic()
@@ -131,6 +163,9 @@ def publish(clip: dict, src_path: Optional[str] = None, user_id: Optional[str] =
             disconnected_at = None
             if status and on_progress:
                 on_progress("uploading", "Uploading the cut to YouTube.", 35 + int(status.progress() * 60))
+        except RefreshError as exc:
+            _handle_refresh_error(exc, refresh_token, user_id)
+            raise
         except (OSError, TransportError, ServerNotFoundError, HttpError) as exc:
             http_status = getattr(getattr(exc, "resp", None), "status", None)
             if isinstance(exc, HttpError) and http_status not in {408, 500, 502, 503, 504}:
@@ -162,7 +197,7 @@ def stats(clip: dict, post: dict, user_id: Optional[str] = None) -> dict:
     if video_id and refresh_token and not str(video_id).startswith("yt_"):
         try:
             response = (
-                _service(refresh_token)
+                _service(refresh_token, user_id)
                 .videos()
                 .list(part="statistics", id=video_id)
                 .execute()
@@ -198,4 +233,60 @@ def stats(clip: dict, post: dict, user_id: Optional[str] = None) -> dict:
         "note": note,
         "recutHook": recut_hook,
     }
+
+
+def _parse_iso_ms(value: Optional[str]) -> Optional[int]:
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return int(dt.timestamp() * 1000)
+    except ValueError:
+        return None
+
+
+def batch_stats(video_ids: list[str], user_id: Optional[str] = None) -> dict[str, dict]:
+    """Fetch live YouTube statistics & snippet metadata for up to 50 videos per call.
+
+    Returns a mapping of YouTube video_id -> {views, likes, comments, publishedAt, title}.
+    Non-YouTube IDs (simulated/legacy) are skipped silently.
+    """
+    refresh_token = _refresh_token_for_user(user_id)
+    real_ids = [
+        vid for vid in dict.fromkeys(video_ids)
+        if vid and not str(vid).startswith(("yt_", "post_"))
+    ]
+    if not real_ids or not refresh_token:
+        return {}
+
+    try:
+        service = _service(refresh_token, user_id)
+    except Exception:
+        return {}
+
+    results: dict[str, dict] = {}
+    for offset in range(0, len(real_ids), 50):
+        chunk = real_ids[offset : offset + 50]
+        try:
+            response = (
+                service.videos()
+                .list(part="snippet,statistics", id=",".join(chunk))
+                .execute()
+            )
+        except (HttpError, RuntimeError, ValueError, KeyError, OSError):
+            continue
+        for item in response.get("items") or []:
+            vid = item.get("id")
+            if not vid:
+                continue
+            stat = item.get("statistics") or {}
+            snippet = item.get("snippet") or {}
+            results[vid] = {
+                "views": int(stat.get("viewCount") or 0),
+                "likes": int(stat.get("likeCount") or 0),
+                "comments": int(stat.get("commentCount") or 0),
+                "publishedAt": _parse_iso_ms(snippet.get("publishedAt")),
+                "title": snippet.get("title") or None,
+            }
+    return results
 

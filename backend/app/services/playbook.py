@@ -9,9 +9,50 @@ That means a brand-new creator is never shown a hit rate for a style they have
 never posted — an empty playbook is the honest answer until there is evidence.
 """
 
+import json
+import os
 from typing import Optional
 
 from .. import storage
+from ..config import DATA_DIR
+
+
+_AI_LESSONS_PATH = os.path.join(DATA_DIR, "ai_lessons.json")
+
+
+def get_ai_lessons(limit: int = 8) -> list[str]:
+    """Return the most recent AI self-improvement notes from past video reviews."""
+    try:
+        with open(_AI_LESSONS_PATH, "r", encoding="utf-8") as fh:
+            rows = json.load(fh)
+        if not isinstance(rows, list):
+            return []
+        out = [str(r).strip() for r in rows if str(r).strip()]
+        return out[:limit]
+    except Exception:
+        return []
+
+
+def record_ai_lessons(lessons: list[str], max_items: int = 20) -> list[str]:
+    """Persist new AI improvement notes (captions, cuts, titles, pacing) so
+    subsequent videos apply them automatically.
+    """
+    cleaned = [str(item).strip() for item in lessons if str(item).strip()]
+    if not cleaned:
+        return get_ai_lessons()
+    existing = get_ai_lessons(limit=max_items)
+    seen = {line.lower() for line in cleaned}
+    merged = cleaned + [line for line in existing if line.lower() not in seen]
+    merged = merged[:max_items]
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        tmp = f"{_AI_LESSONS_PATH}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(merged, fh, indent=2)
+        os.replace(tmp, _AI_LESSONS_PATH)
+    except Exception:
+        pass
+    return merged
 
 
 def style_for_label(label: str) -> str:

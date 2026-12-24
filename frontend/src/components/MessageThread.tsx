@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { AnimatePresence, motion } from "motion/react";
+import { WeaveSpinner } from "@/components/ui/weave-spinner";
 import type { Message } from "@/types";
 import { DUR, EASE, springSoft } from "@/lib/motion";
 
@@ -65,11 +66,7 @@ export default function MessageThread({
                 </span>
                 {message.text}
                 {message.pending ? (
-                  <span className="thread__dots" aria-label="Encore is thinking">
-                    <span />
-                    <span />
-                    <span />
-                  </span>
+                  <WeaveSpinner size={32} />
                 ) : null}
               </motion.div>
             ))}
@@ -85,7 +82,7 @@ export default function MessageThread({
               exit={{ opacity: 0, y: -8 }}
               transition={{ duration: DUR.fast, ease: EASE }}
             >
-              Thinking...
+              <WeaveSpinner />
             </motion.div>
           ) : null}
         </AnimatePresence>

@@ -14,6 +14,7 @@ import "@/styles/profile.css";
 import "@/styles/home.css";
 import "@/styles/history.css";
 import "@/styles/motion.css";
+import "@/styles/app-theme.css";
 
 const inter = Inter({
   subsets: ["latin"],

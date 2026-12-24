@@ -5,10 +5,11 @@ a project id reads that project's chat and nothing else, so opening a new projec
 always opens an empty conversation.
 """
 
+import asyncio
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 
 from .. import storage
 from ..dependencies import get_user_id
@@ -17,15 +18,26 @@ from ..services import analytics, gemini, minds, youtube
 
 router = APIRouter()
 log = logging.getLogger("encore.messages")
+_HISTORY_TIMEOUT_SECONDS = 3
 
 
 @router.get("/{thread_id}", response_model=list[Message])
-def list_messages(
+async def list_messages(
     thread_id: str,
     user_id: Optional[str] = Depends(get_user_id),
 ) -> list[Message]:
     """Return the chat history of one project, scoped to this user."""
-    history = _merged_history(thread_id, user_id)
+    try:
+        history = await asyncio.wait_for(
+            asyncio.to_thread(_merged_history, thread_id, user_id),
+            timeout=_HISTORY_TIMEOUT_SECONDS,
+        )
+    except TimeoutError:
+        # Every chat write is also saved locally. Restore those messages while
+        # a slow database lookup continues, rather than leaving the chat empty.
+        history = _normalize_history(storage.list_messages(thread_id), user_id)
+        if not history:
+            raise HTTPException(status_code=503, detail="Chat history is temporarily unavailable. Please try again.")
     return [Message.model_validate(m) for m in history]
 
 
@@ -125,7 +137,10 @@ def _merged_history(thread_id: str, user_id: Optional[str]) -> list[dict]:
     rows: list[dict] = []
     rows.extend(storage.list_messages(thread_id))
     rows.extend(minds.get_chat_history(thread_id=thread_id, user_id=user_id, limit=50))
+    return _normalize_history(rows, user_id)
 
+
+def _normalize_history(rows: list[dict], user_id: Optional[str]) -> list[dict]:
     out: list[dict] = []
     seen: set[tuple[str, str, int]] = set()
     for row in sorted(rows, key=lambda item: int(item.get("createdAt", 0) or 0)):

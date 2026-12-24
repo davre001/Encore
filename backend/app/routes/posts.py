@@ -189,6 +189,8 @@ def _publish_once(clip_id: str, user_id: str, on_progress=None) -> PublishResult
             result = youtube.publish(clip, upload_path, user_id=user_id)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except youtube.YouTubeConnectionExpired as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except RuntimeError as exc:
         logger.error("YouTube publishing unavailable for clip %s: %s", clip_id, exc)
         raise HTTPException(status_code=503, detail=str(exc)) from exc

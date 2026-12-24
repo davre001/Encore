@@ -257,8 +257,19 @@ export type AnalyticsPostItem = {
   title: string;
   hook: string;
   views: number;
-  verdict: "hit" | "mid" | "flop";
+  verdict: "hit" | "mid" | "flop" | "pending";
   url?: string | null;
+  publishedAt?: number | null;
+  reviewReadyAt?: number | null;
+  likes?: number;
+  comments?: number;
+};
+
+export type FlopDiagnosis = {
+  reasons: string[];
+  suggestions: string[];
+  aiImprovements?: string[];
+  watchedVideo: boolean;
 };
 
 export type AnalyticsSummary = {

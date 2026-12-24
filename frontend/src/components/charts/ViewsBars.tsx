@@ -6,13 +6,15 @@ import { useReducedMotionSafe } from "@/components/motion/useReducedMotionSafe";
 type PostItem = {
   id?: string;
   day: string;
+  title?: string;
   views: number;
-  verdict?: "hit" | "mid" | "flop";
+  verdict?: "hit" | "mid" | "flop" | "pending";
 };
 
 type ViewsBarsProps = {
   posts: PostItem[];
   median: number;
+  maxBars?: number;
 };
 
 const W = 640;
@@ -21,8 +23,8 @@ const PAD = { top: 40, right: 14, bottom: 30, left: 48 };
 
 /** Rounds up to a readable axis maximum (4200 -> 5000, 15100 -> 16000). */
 function niceMax(value: number) {
-  if (value <= 0) return 1000;
-  const step = Math.pow(10, Math.floor(Math.log10(value))) / 2;
+  if (value <= 0) return 10;
+  const step = Math.max(1, Math.pow(10, Math.floor(Math.log10(value))) / 2);
   return Math.ceil(value / step) * step;
 }
 
@@ -35,7 +37,7 @@ function short(value: number) {
  * and a floating legend pill carrying the week's total. Hand-rolled SVG — no
  * charting dependency. Bars grow up from the baseline on reveal.
  */
-export default function ViewsBars({ posts, median }: ViewsBarsProps) {
+export default function ViewsBars({ posts, median, maxBars = 10 }: ViewsBarsProps) {
   const reduced = useReducedMotionSafe();
 
   if (!posts || posts.length === 0) {
@@ -56,9 +58,13 @@ export default function ViewsBars({ posts, median }: ViewsBarsProps) {
     );
   }
 
-  const series = posts.map((p, index) => ({
+  // Show the most recent uploads left-to-right (oldest -> newest) so the
+  // x-axis stays crisp even when the channel has dozens of Shorts.
+  const recent = posts.slice(0, maxBars).reverse();
+  const series = recent.map((p, index) => ({
     key: p.id ? `${p.id}-${index}` : `${p.day}-${index}`,
     day: p.day,
+    title: p.title,
     views: p.views,
     verdict: p.verdict,
   }));
@@ -126,7 +132,12 @@ export default function ViewsBars({ posts, median }: ViewsBarsProps) {
           whileInView={{ y: bar.y, height: bar.h }}
           viewport={VIEWPORT}
           transition={{ duration: DUR.base, ease: EASE, delay: 0.1 + index * 0.06 }}
-        />
+        >
+          <title>
+            {bar.title ? `${bar.title} — ` : ""}
+            {bar.views.toLocaleString()} views ({bar.day})
+          </title>
+        </motion.rect>
       ))}
 
       <line

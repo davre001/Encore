@@ -4,8 +4,9 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { AnimatePresence, motion } from "motion/react";
-import { Check, ChevronDown, ChevronUp, CircleAlert, Film, Minus, TrendingUp } from "lucide-react";
+import { Check, ChevronDown, ChevronUp, CircleAlert, Clock, Film, Minus, TrendingUp } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
+import { loadAnalytics } from "@/lib/analyticsCache";
 import ViewsBars from "@/components/charts/ViewsBars";
 import VerdictDonut from "@/components/charts/VerdictDonut";
 import Reveal from "@/components/motion/Reveal";
@@ -38,6 +39,7 @@ const VERDICT_ICON = {
   hit: Check,
   mid: Minus,
   flop: CircleAlert,
+  pending: Clock,
 } as const;
 
 export default function Home() {
@@ -84,17 +86,15 @@ export default function Home() {
       })
       .catch(() => {});
 
-    api
-      .getAnalytics()
-      .then((data) => {
-        if (data && data.summary) {
-          setAnalytics(data);
-        }
-      })
-      .catch(() => {});
+    // Last good numbers show instantly, then a retrying fetch refreshes them.
+    const cancelAnalytics = loadAnalytics(user?.id, setAnalytics);
 
-    return () => window.clearInterval(tick);
-  }, []);
+    return () => {
+      cancelAnalytics();
+      window.clearInterval(tick);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id]);
 
   useEffect(() => {
     function close(e: MouseEvent) {
