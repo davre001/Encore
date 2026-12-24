@@ -819,11 +819,12 @@ def diagnose_flop(
     likes: int = 0,
     comments: int = 0,
     transcript: Optional[list[dict]] = None,
+    verdict: str = "flop",
 ) -> Optional[dict]:
     """Watch the actual video and review its YouTube analytics to explain in
-    plain English what went wrong (editing, camera/framing, lighting, audio,
-    delivery, scripting, or captions) and what to do instead. Also notes any
-    AI-side improvements (captions, cuts, titles, hashtags) for future videos.
+    plain English what went wrong (for flops) or what can be improved (for mid
+    videos) across editing, camera/framing, lighting, audio, delivery,
+    scripting, or captions. Also notes any AI-side improvements for future videos.
     """
     if not available():
         return None
@@ -840,9 +841,20 @@ def diagnose_flop(
     )
 
     stats_block = (
-        f"YouTube views after 24+ hours: {views}\n"
+        f"Verdict: {verdict}\n"
+        f"YouTube views: {views}\n"
         f"Channel median views: {median}\n"
         f"Likes: {likes}, Comments: {comments}\n"
+    )
+
+    goal_block = (
+        "This video landed in the middle ('mid') — it did okay, not a flop, not a breakout hit.\n"
+        '- "reasons": 2 to 3 short, plain-English sentences saying what kept it from breaking out bigger.\n'
+        '- "suggestions": 3 to 4 short, plain-English, practical things to improve so the next video becomes a hit.\n'
+        if verdict == "mid"
+        else "This video flopped and didn't reach the audience.\n"
+        '- "reasons": 3 to 4 short, plain-English sentences saying what specifically held this video back from reaching people.\n'
+        '- "suggestions": 3 to 4 short, plain-English, practical things to change on a recut or the next shoot.\n'
     )
 
     prompt = (
@@ -858,9 +870,10 @@ def diagnose_flop(
         "how the first couple of seconds look and sound, the pacing and cuts, "
         "camera framing and movement, lighting and background, audio clarity, "
         "what the person says and how they say it, and any on-screen captions.\n\n"
+        f"{goal_block}"
         "Return ONLY JSON with three lists:\n"
-        '- "reasons": 3 to 4 short, plain-English sentences saying what specifically held this video back from reaching people.\n'
-        '- "suggestions": 3 to 4 short, plain-English, practical things to change on a recut or the next shoot.\n'
+        '- "reasons": list of strings\n'
+        '- "suggestions": list of strings\n'
         '- "aiImprovements": 0 to 3 short, plain-English notes ONLY if something the AI editor did can be improved on future videos (such as caption readability/placement, cut start/end timing, moment choice, or post copy/hashtags). Leave empty [] if the issue was purely filming/lighting/delivery.'
     )
 

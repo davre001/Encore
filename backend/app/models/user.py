@@ -15,6 +15,10 @@ class User(Base):
     password_hash = Column(String, nullable=True)
     name = Column(String, nullable=False, default="Creator")
     picture = Column(String, nullable=True)
+    handle = Column(String, nullable=True)
+    niche = Column(String, nullable=True)
+    bio = Column(Text, nullable=True)
+    onboarded = Column(Boolean, nullable=False, default=False)
     auth_provider = Column(String, nullable=False, default="local")
     created_at = Column(BigInteger, nullable=False, default=lambda: int(time.time() * 1000))
 

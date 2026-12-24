@@ -1,41 +1,138 @@
 """Authentication and user management routes."""
 
+import base64
+import json
+import secrets
+import threading
 import time
-from fastapi import APIRouter, Depends, HTTPException, status
+from datetime import datetime, timezone
+from urllib.parse import urlencode, urlparse
+
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi.responses import RedirectResponse
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from ..config import (
+    AUTH_TOKEN_TTL_SECONDS,
+    FRONTEND_ORIGIN,
+    GITHUB_CLIENT_ID,
+    GITHUB_CLIENT_SECRET,
+    GITHUB_REDIRECT_URI,
+    SESSION_IDLE_TIMEOUT_SECONDS,
+)
 from ..db import get_db
+from ..dependencies import SESSION_COOKIE_NAME, get_auth_claims, get_user_id
 from ..models.schemas import (
     AuthResponse,
+    ChangePasswordConfirm,
+    ChangePasswordRequestCode,
     ForgotPasswordRequest,
     GoogleAuthRequest,
     MessageResponse,
     ResetPasswordRequest,
+    SessionItem,
+    UserProfileUpdate,
     UserResponse,
     UserSignIn,
     UserSignUp,
 )
 from ..models.user import PasswordReset, User
-from ..services.email import generate_six_digit_code, send_password_reset_email
+from ..services import passkeys, sessions
+from ..services.email import (
+    generate_six_digit_code,
+    send_new_device_login_email,
+    send_password_reset_email,
+)
 from ..services.security import create_access_token, validate_password_strength
 
 router = APIRouter()
 
+# Ephemeral GitHub OAuth CSRF states and one-time login handoff codes (5 min TTL)
+_GITHUB_STATES: dict[str, float] = {}
+_GITHUB_HANDOFFS: dict[str, tuple[float, dict]] = {}
 
-def _auth_response(user: User) -> AuthResponse:
+
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    if forwarded:
+        return forwarded
+    return request.client.host if request.client else "Unknown"
+
+
+def _set_session_cookie(response: Response | None, token: str) -> None:
+    if response is None:
+        return
+    is_https = FRONTEND_ORIGIN.startswith("https://")
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        secure=is_https,
+        max_age=AUTH_TOKEN_TTL_SECONDS,
+        path="/",
+    )
+
+
+def _notify_unrecognized_device(user: User, device: str, ip: str) -> None:
+    when_label = datetime.now(timezone.utc).strftime("%b %d, %Y at %H:%M UTC")
+    settings_url = f"{FRONTEND_ORIGIN.rstrip('/')}/settings"
+    threading.Thread(
+        target=send_new_device_login_email,
+        kwargs={
+            "to_email": user.email,
+            "device": device,
+            "ip": ip,
+            "when_label": when_label,
+            "settings_url": settings_url,
+        },
+        daemon=True,
+    ).start()
+
+
+def _auth_response(
+    user: User,
+    request: Request | None = None,
+    response: Response | None = None,
+) -> AuthResponse:
+    sid = None
+    if request is not None:
+        ip = _client_ip(request)
+        sess, is_new_device = sessions.create_session(
+            user.id,
+            user_agent=request.headers.get("user-agent"),
+            ip=ip,
+        )
+        sid = sess["id"]
+        if is_new_device and user.email:
+            _notify_unrecognized_device(user, sess["device"], ip)
+
+    token = create_access_token(user.id, session_id=sid)
+    _set_session_cookie(response, token)
     profile = UserResponse(
         id=user.id,
         email=user.email,
         name=user.name,
         picture=user.picture,
+        handle=user.handle,
+        niche=user.niche,
+        bio=user.bio,
+        onboarded=bool(user.onboarded),
         auth_provider=user.auth_provider,
         created_at=user.created_at,
     )
-    return AuthResponse(user=profile, access_token=create_access_token(user.id))
+    return AuthResponse(user=profile, access_token=token)
 
 
 @router.post("/signup", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
-def signup(body: UserSignUp, db: Session = Depends(get_db)) -> AuthResponse:
+def signup(
+    body: UserSignUp,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+) -> AuthResponse:
     """Register a new user account with email and password.
 
     Validates:
@@ -81,11 +178,16 @@ def signup(body: UserSignUp, db: Session = Depends(get_db)) -> AuthResponse:
     db.commit()
     db.refresh(user)
 
-    return _auth_response(user)
+    return _auth_response(user, request, response)
 
 
 @router.post("/signin", response_model=AuthResponse)
-def signin(body: UserSignIn, db: Session = Depends(get_db)) -> AuthResponse:
+def signin(
+    body: UserSignIn,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+) -> AuthResponse:
     """Sign in with email and password."""
     email = body.email.strip().lower()
     user = db.query(User).filter(User.email == email).first()
@@ -96,11 +198,16 @@ def signin(body: UserSignIn, db: Session = Depends(get_db)) -> AuthResponse:
             detail="Invalid email or password.",
         )
 
-    return _auth_response(user)
+    return _auth_response(user, request, response)
 
 
 @router.post("/google", response_model=AuthResponse)
-def google_auth(body: GoogleAuthRequest, db: Session = Depends(get_db)) -> AuthResponse:
+def google_auth(
+    body: GoogleAuthRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+) -> AuthResponse:
     """Authenticate or register a user via Google Sign-In."""
     email = body.email.strip().lower()
     if not email:
@@ -131,7 +238,86 @@ def google_auth(body: GoogleAuthRequest, db: Session = Depends(get_db)) -> AuthR
         db.commit()
         db.refresh(user)
 
-    return _auth_response(user)
+    return _auth_response(user, request, response)
+
+
+@router.post("/logout", response_model=MessageResponse)
+def logout(
+    response: Response,
+    claims: dict = Depends(get_auth_claims),
+) -> MessageResponse:
+    """Revoke the current server-side session and clear the session cookie."""
+    user_id = str(claims["sub"])
+    sid = claims.get("sid")
+    if sid:
+        sessions.revoke_session(user_id, str(sid))
+    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    return MessageResponse(message="Signed out.")
+
+
+@router.get("/session")
+def get_session_status(
+    claims: dict = Depends(get_auth_claims),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Validate active session (also enforces inactivity timeout) and return profile."""
+    user_id = str(claims["sub"])
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+    return {
+        "user": UserResponse(
+            id=user.id,
+            email=user.email,
+            name=user.name,
+            picture=user.picture,
+            handle=user.handle,
+            niche=user.niche,
+            bio=user.bio,
+            onboarded=bool(user.onboarded),
+            auth_provider=user.auth_provider,
+            created_at=user.created_at,
+        ).model_dump(by_alias=True),
+        "idleTimeoutSeconds": SESSION_IDLE_TIMEOUT_SECONDS,
+    }
+
+
+@router.patch("/profile", response_model=UserResponse)
+def update_profile(
+    body: UserProfileUpdate,
+    user_id: str = Depends(get_user_id),
+    db: Session = Depends(get_db),
+) -> UserResponse:
+    """Update profile & onboarding details (name, handle/username, niche, bio, onboarded)."""
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+    if body.name is not None:
+        cleaned = body.name.strip()
+        if cleaned:
+            user.name = cleaned
+    if body.handle is not None:
+        user.handle = body.handle.strip()
+    if body.niche is not None:
+        user.niche = body.niche.strip()
+    if body.bio is not None:
+        user.bio = body.bio.strip()
+    if body.onboarded is not None:
+        user.onboarded = bool(body.onboarded)
+    db.commit()
+    db.refresh(user)
+    return UserResponse(
+        id=user.id,
+        email=user.email,
+        name=user.name,
+        picture=user.picture,
+        handle=user.handle,
+        niche=user.niche,
+        bio=user.bio,
+        onboarded=bool(user.onboarded),
+        auth_provider=user.auth_provider,
+        created_at=user.created_at,
+    )
 
 
 @router.post("/forgot-password", response_model=MessageResponse)
@@ -258,4 +444,461 @@ def reset_password(body: ResetPasswordRequest, db: Session = Depends(get_db)) ->
     return MessageResponse(
         message="Your password has been reset successfully. Please sign in with your new password."
     )
+
+
+@router.get("/sessions", response_model=list[SessionItem])
+def list_user_sessions(
+    request: Request,
+    claims: dict = Depends(get_auth_claims),
+) -> list[SessionItem]:
+    """List active devices where this user is currently signed in."""
+    user_id = str(claims["sub"])
+    current_sid = claims.get("sid")
+    rows = sessions.list_sessions(user_id, current_sid=current_sid)
+    # If the user signed in before session tracking was enabled (legacy JWT
+    # without a `sid`), include their current browser so they see this device.
+    if not any(r["current"] for r in rows):
+        now_ms = int(time.time() * 1000)
+        iat_ms = int(claims.get("iat") or 0) * 1000 or now_ms
+        rows.insert(
+            0,
+            {
+                "id": "current",
+                "device": sessions.parse_device(request.headers.get("user-agent")),
+                "ip": _client_ip(request),
+                "createdAt": iat_ms,
+                "lastActiveAt": now_ms,
+                "current": True,
+            },
+        )
+    return [SessionItem.model_validate(r) for r in rows]
+
+
+@router.delete("/sessions/{session_id}", response_model=MessageResponse)
+def revoke_user_session(
+    session_id: str,
+    user_id: str = Depends(get_user_id),
+) -> MessageResponse:
+    """Sign out a specific device session."""
+    if session_id == "current":
+        sessions.revoke_all_sessions(user_id)
+        return MessageResponse(message="Signed out of this device.")
+    if not sessions.revoke_session(user_id, session_id):
+        raise HTTPException(status_code=404, detail="Session not found.")
+    return MessageResponse(message="Device signed out.")
+
+
+@router.post("/sessions/sign-out-all", response_model=MessageResponse)
+def sign_out_all_devices(
+    user_id: str = Depends(get_user_id),
+) -> MessageResponse:
+    """Revoke every active session for this user across all devices."""
+    sessions.revoke_all_sessions(user_id)
+    return MessageResponse(message="Signed out of all devices.")
+
+
+@router.post("/change-password/request", response_model=MessageResponse)
+def request_password_change_code(
+    body: ChangePasswordRequestCode,
+    user_id: str = Depends(get_user_id),
+    db: Session = Depends(get_db),
+) -> MessageResponse:
+    """Step 1 of password change: verify the user's current (former) password,
+    then email a 6-digit verification code to their registered email address.
+    """
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User account not found.")
+
+    if not user.password_hash:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This account signs in with Google and does not have a local password.",
+        )
+
+    if not user.check_password(body.current_password):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Current password is incorrect.",
+        )
+
+    email = user.email.strip().lower()
+    code = generate_six_digit_code()
+    expires_at = int(time.time() * 1000) + (15 * 60 * 1000)
+
+    db.query(PasswordReset).filter(
+        PasswordReset.email == email,
+        PasswordReset.used == False,
+    ).update({"used": True})
+
+    db.add(
+        PasswordReset(
+            id=PasswordReset.new_id(),
+            email=email,
+            code=code,
+            expires_at=expires_at,
+            used=False,
+            created_at=int(time.time() * 1000),
+        )
+    )
+    db.commit()
+
+    if not send_password_reset_email(email, code):
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Verification email could not be sent. Please check email settings.",
+        )
+
+    return MessageResponse(
+        message=f"A 6-digit verification code was sent to {email}. Enter it below with your new password."
+    )
+
+
+@router.post("/change-password/confirm", response_model=MessageResponse)
+def confirm_password_change(
+    body: ChangePasswordConfirm,
+    user_id: str = Depends(get_user_id),
+    db: Session = Depends(get_db),
+) -> MessageResponse:
+    """Step 2 of password change: verify the emailed 6-digit code and save the
+    confirmed new password.
+    """
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User account not found.")
+
+    if body.new_password != body.confirm_password:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="New password and confirm password do not match.",
+        )
+
+    code = body.code.strip()
+    if len(code) != 6 or not code.isdigit():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Verification code must be a 6-digit number.",
+        )
+
+    valid, message = validate_password_strength(body.new_password)
+    if not valid:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=message)
+
+    email = user.email.strip().lower()
+    now = int(time.time() * 1000)
+    reset_entry = (
+        db.query(PasswordReset)
+        .filter(
+            PasswordReset.email == email,
+            PasswordReset.code == code,
+            PasswordReset.used == False,
+            PasswordReset.expires_at > now,
+        )
+        .order_by(PasswordReset.created_at.desc())
+        .first()
+    )
+    if not reset_entry:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or expired verification code. Please request a new code.",
+        )
+
+    user.set_password(body.new_password)
+    reset_entry.used = True
+    db.commit()
+
+    return MessageResponse(message="Your password has been updated successfully.")
+
+
+# --- GitHub OAuth ----------------------------------------------------------
+
+@router.get("/github/status")
+def github_oauth_status() -> dict:
+    return {"configured": bool(GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET)}
+
+
+@router.get("/github/start")
+def github_oauth_start() -> dict:
+    if not (GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="GitHub sign-in is not configured yet. Set GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET in backend/.env.",
+        )
+    state = secrets.token_urlsafe(24)
+    now = time.time()
+    for k in [k for k, exp in _GITHUB_STATES.items() if exp < now]:
+        _GITHUB_STATES.pop(k, None)
+    _GITHUB_STATES[state] = now + 300
+
+    params = urlencode(
+        {
+            "client_id": GITHUB_CLIENT_ID,
+            "redirect_uri": GITHUB_REDIRECT_URI,
+            "scope": "read:user user:email",
+            "state": state,
+        }
+    )
+    return {"authUrl": f"https://github.com/login/oauth/authorize?{params}"}
+
+
+@router.get("/github/callback")
+def github_oauth_callback(
+    request: Request,
+    code: str | None = None,
+    state: str | None = None,
+    error: str | None = None,
+    db: Session = Depends(get_db),
+) -> RedirectResponse:
+    frontend_signin = f"{FRONTEND_ORIGIN.rstrip('/')}/signin"
+    if error or not code or not state:
+        return RedirectResponse(f"{frontend_signin}?github_error=cancelled")
+
+    exp = _GITHUB_STATES.pop(state, None)
+    if not exp or exp < time.time():
+        return RedirectResponse(f"{frontend_signin}?github_error=expired")
+
+    try:
+        with httpx.Client(timeout=15) as client:
+            token_resp = client.post(
+                "https://github.com/login/oauth/access_token",
+                headers={"Accept": "application/json"},
+                data={
+                    "client_id": GITHUB_CLIENT_ID,
+                    "client_secret": GITHUB_CLIENT_SECRET,
+                    "code": code,
+                    "redirect_uri": GITHUB_REDIRECT_URI,
+                },
+            )
+            token_data = token_resp.json()
+            gh_token = token_data.get("access_token")
+            if not gh_token:
+                return RedirectResponse(f"{frontend_signin}?github_error=token_failed")
+
+            gh_headers = {
+                "Authorization": f"Bearer {gh_token}",
+                "Accept": "application/vnd.github+json",
+            }
+            profile_resp = client.get("https://api.github.com/user", headers=gh_headers)
+            profile = profile_resp.json()
+            email = (profile.get("email") or "").strip().lower()
+            if not email:
+                emails_resp = client.get("https://api.github.com/user/emails", headers=gh_headers)
+                if emails_resp.status_code == 200:
+                    emails = emails_resp.json() or []
+                    primary = next(
+                        (e for e in emails if e.get("primary") and e.get("verified")),
+                        None,
+                    ) or next((e for e in emails if e.get("verified")), None)
+                    if primary and primary.get("email"):
+                        email = str(primary["email"]).strip().lower()
+            if not email:
+                return RedirectResponse(f"{frontend_signin}?github_error=no_email")
+
+            name = (profile.get("name") or profile.get("login") or email.split("@")[0]).strip()
+            avatar = profile.get("avatar_url")
+    except Exception:
+        return RedirectResponse(f"{frontend_signin}?github_error=network")
+
+    user = db.query(User).filter(User.email == email).first()
+    if user:
+        if avatar and not user.picture:
+            user.picture = avatar
+            db.commit()
+            db.refresh(user)
+    else:
+        user = User(
+            id=f"gh_{profile.get('id')}" if profile.get("id") else User.new_id(),
+            email=email,
+            name=name or "Creator",
+            picture=avatar,
+            auth_provider="github",
+            created_at=int(time.time() * 1000),
+        )
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+
+    auth_res = _auth_response(user, request)
+    handoff = secrets.token_urlsafe(24)
+    _GITHUB_HANDOFFS[handoff] = (time.time() + 180, auth_res.model_dump(by_alias=True))
+    return RedirectResponse(f"{frontend_signin}?github_code={handoff}")
+
+
+class _GitHubExchangeBody(BaseModel):
+    code: str
+
+
+@router.post("/github/exchange", response_model=AuthResponse)
+def github_oauth_exchange(body: _GitHubExchangeBody, response: Response) -> AuthResponse:
+    now = time.time()
+    for k in [k for k, (exp, _) in _GITHUB_HANDOFFS.items() if exp < now]:
+        _GITHUB_HANDOFFS.pop(k, None)
+    entry = _GITHUB_HANDOFFS.pop(body.code, None)
+    if not entry or entry[0] < now:
+        raise HTTPException(status_code=400, detail="GitHub sign-in link expired. Please try again.")
+    payload = entry[1]
+    _set_session_cookie(response, payload["accessToken"])
+    return AuthResponse.model_validate(payload)
+
+
+# --- Passkey (WebAuthn) Authentication -------------------------------------
+
+def _rp_id_from_request(request: Request) -> str:
+    origin = request.headers.get("origin") or FRONTEND_ORIGIN
+    host = urlparse(origin).hostname or "localhost"
+    return "localhost" if host in {"127.0.0.1", "localhost"} else host
+
+
+def _decode_client_data(client_data_b64: str) -> dict:
+    padded = client_data_b64 + "=" * (-len(client_data_b64) % 4)
+    return json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+
+
+class _PasskeyRegisterVerify(BaseModel):
+    credentialId: str
+    publicKey: str = ""
+    clientDataJSON: str
+    transports: list[str] = []
+
+
+class _PasskeyLoginOptionsBody(BaseModel):
+    email: str | None = None
+
+
+class _PasskeyLoginVerify(BaseModel):
+    credentialId: str
+    clientDataJSON: str
+
+
+@router.get("/passkey/status")
+def passkey_status(user_id: str = Depends(get_user_id)) -> dict:
+    items = passkeys.list_user_passkeys(user_id)
+    return {
+        "hasPasskey": len(items) > 0,
+        "count": len(items),
+        "devices": [
+            {"device": p.get("device"), "createdAt": p.get("createdAt")}
+            for p in items
+        ],
+    }
+
+
+@router.post("/passkey/register/options")
+def passkey_register_options(
+    request: Request,
+    user_id: str = Depends(get_user_id),
+    db: Session = Depends(get_db),
+) -> dict:
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    challenge = passkeys.issue_challenge("register", user_id=user.id)
+    existing = passkeys.list_user_passkeys(user.id)
+    return {
+        "challenge": challenge,
+        "rp": {"name": "Encore", "id": _rp_id_from_request(request)},
+        "user": {
+            "id": base64.urlsafe_b64encode(user.id.encode("utf-8")).rstrip(b"=").decode("ascii"),
+            "name": user.email,
+            "displayName": user.name or user.email,
+        },
+        "pubKeyCredParams": [
+            {"type": "public-key", "alg": -7},
+            {"type": "public-key", "alg": -257},
+        ],
+        "timeout": 60000,
+        "attestation": "none",
+        "authenticatorSelection": {
+            "authenticatorAttachment": "platform",
+            "residentKey": "preferred",
+            "userVerification": "preferred",
+        },
+        "excludeCredentials": [
+            {"id": p["credentialId"], "type": "public-key"} for p in existing
+        ],
+    }
+
+
+@router.post("/passkey/register/verify", response_model=MessageResponse)
+def passkey_register_verify(
+    body: _PasskeyRegisterVerify,
+    request: Request,
+    user_id: str = Depends(get_user_id),
+) -> MessageResponse:
+    try:
+        client_data = _decode_client_data(body.clientDataJSON)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid passkey payload.")
+
+    if client_data.get("type") != "webauthn.create":
+        raise HTTPException(status_code=400, detail="Unexpected passkey ceremony type.")
+
+    challenge = str(client_data.get("challenge") or "")
+    if not passkeys.consume_challenge(challenge, "register", expected_user_id=user_id):
+        raise HTTPException(status_code=400, detail="Passkey challenge expired or invalid.")
+
+    passkeys.save_passkey(
+        user_id=user_id,
+        credential_id=body.credentialId,
+        public_key=body.publicKey,
+        device=sessions.parse_device(request.headers.get("user-agent")),
+        transports=body.transports,
+    )
+    return MessageResponse(message="Passkey registered for this device.")
+
+
+@router.post("/passkey/login/options")
+def passkey_login_options(
+    body: _PasskeyLoginOptionsBody,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> dict:
+    challenge = passkeys.issue_challenge("login")
+    allow_credentials: list[dict] = []
+    if body.email:
+        user = db.query(User).filter(User.email == body.email.strip().lower()).first()
+        if user:
+            allow_credentials = [
+                {"id": p["credentialId"], "type": "public-key"}
+                for p in passkeys.list_user_passkeys(user.id)
+            ]
+    return {
+        "challenge": challenge,
+        "rpId": _rp_id_from_request(request),
+        "timeout": 60000,
+        "userVerification": "preferred",
+        "allowCredentials": allow_credentials,
+    }
+
+
+@router.post("/passkey/login/verify", response_model=AuthResponse)
+def passkey_login_verify(
+    body: _PasskeyLoginVerify,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+) -> AuthResponse:
+    try:
+        client_data = _decode_client_data(body.clientDataJSON)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid passkey assertion.")
+
+    if client_data.get("type") != "webauthn.get":
+        raise HTTPException(status_code=400, detail="Unexpected passkey ceremony type.")
+
+    challenge = str(client_data.get("challenge") or "")
+    if not passkeys.consume_challenge(challenge, "login"):
+        raise HTTPException(status_code=400, detail="Passkey challenge expired or invalid.")
+
+    cred = passkeys.find_by_credential_id(body.credentialId)
+    if not cred:
+        raise HTTPException(status_code=401, detail="Passkey not recognized on this account.")
+
+    user = db.query(User).filter(User.id == cred["userId"]).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User account not found.")
+
+    passkeys.touch_passkey(body.credentialId)
+    return _auth_response(user, request, response)
 

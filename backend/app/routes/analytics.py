@@ -42,6 +42,17 @@ _ANALYTICS_CACHE: dict[str, tuple[float, AnalyticsDataResponse]] = {}
 _ANALYTICS_CACHE_TTL_S = 60.0
 
 
+def _user_review_window(user_id: Optional[str]) -> tuple[int, int]:
+    """Return (hours, ms) for this user's selected performance review window (24, 48, or 72h)."""
+    try:
+        hours = int(storage.get_ai_settings(user_id).get("reviewWindowHours", 24))
+        if hours in (24, 48, 72):
+            return hours, hours * 3_600_000
+    except Exception:
+        pass
+    return 24, VERDICT_MIN_AGE_MS
+
+
 @router.get("", response_model=AnalyticsDataResponse)
 def get_analytics(
     user_id: Optional[str] = Depends(get_user_id),
@@ -51,7 +62,8 @@ def get_analytics(
     Defined as a sync handler so FastAPI runs it in its worker threadpool and
     never blocks the asyncio event loop for /api/projects or other routes.
     """
-    cache_key = user_id or "__anon__"
+    review_hours, review_window_ms = _user_review_window(user_id)
+    cache_key = f"{user_id or '__anon__'}:{review_hours}"
     cached = _ANALYTICS_CACHE.get(cache_key)
     if cached and (time.monotonic() - cached[0]) < _ANALYTICS_CACHE_TTL_S:
         return cached[1]
@@ -82,12 +94,23 @@ def get_analytics(
         project_by_post_id = {proj.post_id: proj for proj in project_posts if proj.post_id}
         now_ms = storage.now_ms()
 
+        live_views = [
+            int(live_yt[r.post_id]["views"]) if (r.post_id and r.post_id in live_yt) else int(r.views or 0)
+            for r in post_rows
+        ]
+        if not live_views:
+            live_views = [
+                int(live_yt[p.post_id]["views"]) if (p.post_id and p.post_id in live_yt) else int(p.views or 0)
+                for p in project_posts
+            ]
+        user_median = int(statistics.median(live_views)) if live_views else 0
+
         dirty = False
         for row in post_rows:
             yt = live_yt.get(row.post_id) if row.post_id else None
             published_at = (yt.get("publishedAt") if yt else None) or row.created_at
             new_views = int(yt["views"]) if yt else int(row.views or 0)
-            is_too_early = analytics_service.too_early(published_at, now_ms)
+            is_too_early = analytics_service.too_early(published_at, now_ms, min_age_ms=review_window_ms)
 
             if is_too_early:
                 verdict_for_row: Optional[str] = None
@@ -97,6 +120,7 @@ def get_analytics(
                     clip or {"id": row.clip_id or row.id},
                     row.post_id or row.id,
                     new_views,
+                    median=user_median,
                 )
                 verdict_for_row = check["verdict"]
                 if row.views != new_views or row.verdict != verdict_for_row:
@@ -124,12 +148,17 @@ def get_analytics(
                 project_by_id.get(row.project_id) if row.project_id else None
             ) or (project_by_post_id.get(row.post_id) if row.post_id else None)
             if project:
+                # Never clobber project.updated_at on analytics refresh; repair
+                # previously clobbered timestamps using the real YouTube publish time.
+                yt_pub = yt.get("publishedAt") if yt else None
+                if yt_pub and (project.updated_at or 0) > int(yt_pub) + 3_600_000:
+                    project.updated_at = int(yt_pub)
+                    dirty = True
                 if is_too_early:
                     if project.status != "posted" or project.verdict is not None or project.views != new_views:
                         project.status = "posted"
                         project.verdict = None
                         project.views = new_views
-                        project.updated_at = now_ms
                         dirty = True
                 elif verdict_for_row and (
                     project.status != "checked"
@@ -142,23 +171,26 @@ def get_analytics(
                     if row.post_url:
                         project.post_url = row.post_url
                     project.post_id = row.post_id
-                    project.updated_at = now_ms
                     dirty = True
 
         # Ensure mature posted projects without a PostAnalytics row also get a
-        # real hit/mid/flop conclusion after 24h instead of staying "posted".
+        # real hit/mid/flop conclusion after the review window instead of staying "posted".
         for proj in project_posts:
             yt = live_yt.get(proj.post_id) if proj.post_id else None
-            published_at = (yt.get("publishedAt") if yt else None) or proj.updated_at or proj.created_at
+            yt_pub = yt.get("publishedAt") if yt else None
+            if yt_pub and (proj.updated_at or 0) > int(yt_pub) + 3_600_000:
+                proj.updated_at = int(yt_pub)
+                dirty = True
+            published_at = yt_pub or proj.updated_at or proj.created_at
             new_views = int(yt["views"]) if yt else int(proj.views or 0)
-            if analytics_service.too_early(published_at, now_ms):
+            if analytics_service.too_early(published_at, now_ms, min_age_ms=review_window_ms):
                 if proj.status != "posted" or proj.verdict is not None or proj.views != new_views:
                     proj.status = "posted"
                     proj.verdict = None
                     proj.views = new_views
                     dirty = True
             else:
-                concluded = analytics_service.grade(new_views)
+                concluded = analytics_service.grade(new_views, median=user_median)
                 if proj.status != "checked" or proj.verdict != concluded or proj.views != new_views:
                     proj.status = "checked"
                     proj.verdict = concluded
@@ -185,14 +217,14 @@ def get_analytics(
             yt = live_yt.get(p.post_id) if p.post_id else None
             published_at = (yt.get("publishedAt") if yt else None) or p.created_at
             views = int(yt["views"]) if yt else int(p.views or 0)
-            is_too_early = analytics_service.too_early(published_at, now_ms)
+            is_too_early = analytics_service.too_early(published_at, now_ms, min_age_ms=review_window_ms)
             verdict = (
                 "pending"
                 if is_too_early
-                else (p.verdict if p.verdict in ["hit", "mid", "flop"] else analytics_service.grade(views))
+                else (p.verdict if p.verdict in ["hit", "mid", "flop"] else analytics_service.grade(views, median=user_median))
             )
             review_ready_at = (
-                int(published_at) + VERDICT_MIN_AGE_MS
+                int(published_at) + review_window_ms
                 if is_too_early and published_at
                 else None
             )
@@ -223,14 +255,14 @@ def get_analytics(
             yt = live_yt.get(proj.post_id) if proj.post_id else None
             published_at = (yt.get("publishedAt") if yt else None) or proj.updated_at or proj.created_at
             views = int(yt["views"]) if yt else int(proj.views or 0)
-            is_too_early = analytics_service.too_early(published_at, now_ms)
+            is_too_early = analytics_service.too_early(published_at, now_ms, min_age_ms=review_window_ms)
             verdict = (
                 "pending"
                 if is_too_early
-                else (proj.verdict if proj.verdict in ["hit", "mid", "flop"] else analytics_service.grade(views))
+                else (proj.verdict if proj.verdict in ["hit", "mid", "flop"] else analytics_service.grade(views, median=user_median))
             )
             review_ready_at = (
-                int(published_at) + VERDICT_MIN_AGE_MS
+                int(published_at) + review_window_ms
                 if is_too_early and published_at
                 else None
             )
@@ -270,6 +302,7 @@ def get_analytics(
             hits=hits,
             flops=flops,
             mids=mids,
+            review_window_hours=review_hours,
         )
 
         pb_q = db.query(PlaybookRule)

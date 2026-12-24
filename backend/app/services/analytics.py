@@ -55,27 +55,37 @@ def build_pending_check(clip: dict, post_id: str, views: int, age_ms: int) -> di
 
 
 def grade(views: int, median: int = ANALYTICS_MEDIAN) -> str:
-    if views >= median * 2:
+    if views <= 0:
+        return "flop"
+    ref = median if median > 0 else ANALYTICS_MEDIAN
+    if views >= ref * 2:
         return "hit"
-    if views < median * 0.4:
+    if views < ref * 0.4:
         return "flop"
     return "mid"
 
 
-def build_post_check(clip: dict, post_id: str, views: int) -> dict:
+def build_post_check(
+    clip: dict,
+    post_id: str,
+    views: int,
+    median: int | None = None,
+) -> dict:
     """Assemble a PostCheck dict (camelCase) from a clip + its view count."""
-    median = ANALYTICS_MEDIAN
-    verdict = grade(views, median)
+    effective_median = (
+        median if (median is not None and median > 0) else ANALYTICS_MEDIAN
+    )
+    verdict = grade(views, effective_median)
     note = {
-        "hit": "3× your median. Keep this hook style.",
-        "flop": "Buried. New hook ready from the same moment.",
-        "mid": "Mid pack. Leave it and ship a leftover tomorrow.",
+        "hit": "Outperformed your median. Keep this hook style.",
+        "flop": "Under median. Review what went wrong and try a stronger cut.",
+        "mid": "Close to median. Worth tightening the opening or pacing.",
     }[verdict]
     check = {
         "postId": post_id,
         "clipId": clip["id"],
         "views": views,
-        "median": median,
+        "median": effective_median,
         "verdict": verdict,
         "note": note,
     }

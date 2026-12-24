@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AnimatePresence, motion } from "motion/react";
 import { useAuth } from "@/context/AuthContext";
+import * as api from "@/api/client";
 import Reveal from "@/components/motion/Reveal";
 import { Stagger, StaggerItem } from "@/components/motion/Stagger";
 import { DUR, EASE } from "@/lib/motion";
@@ -34,13 +35,27 @@ export default function Profile() {
   const initial = (name || current.name || "?").slice(0, 1).toUpperCase();
 
   function handleSave() {
+    const nextName = name.trim() || current.name;
+    const nextHandle = handle.trim();
+    const nextNiche = niche.trim();
+    const nextBio = bio.trim();
     updateUser({
-      name: name.trim() || current.name,
+      name: nextName,
       email: email.trim() || current.email,
-      handle: handle.trim(),
-      niche: niche.trim(),
-      bio: bio.trim(),
+      handle: nextHandle,
+      niche: nextNiche,
+      bio: nextBio,
+      onboarded: true,
     });
+    void api
+      .updateProfile({
+        name: nextName,
+        handle: nextHandle,
+        niche: nextNiche,
+        bio: nextBio,
+        onboarded: true,
+      })
+      .catch(() => null);
     setSaved(true);
   }
 

@@ -2,8 +2,6 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { AnimatePresence, motion } from "motion/react";
 import { Check, ChevronDown, ChevronUp, CircleAlert, Clock, Film, Minus, TrendingUp } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { loadAnalytics } from "@/lib/analyticsCache";
@@ -12,28 +10,35 @@ import VerdictDonut from "@/components/charts/VerdictDonut";
 import Reveal from "@/components/motion/Reveal";
 import CountUp from "@/components/motion/CountUp";
 import { Stagger, StaggerItem } from "@/components/motion/Stagger";
-import { DUR, EASE, springSoft } from "@/lib/motion";
 import * as api from "@/api/client";
 import type { AnalyticsData } from "@/types";
 import { formatWhen, type Project } from "@/lib/mockProjects";
 
-function greeting(hour: number): string {
-  if (hour < 5) return "Up late";
-  if (hour < 12) return "Early tape";
-  if (hour < 17) return "Mid-day cut";
-  if (hour < 21) return "Second night";
-  return "Up late";
+function isHolidaySeason(date: Date): boolean {
+  return date.getMonth() === 11 && date.getDate() >= 20;
 }
 
-function greetingEmoji(hour: number): string {
-  if (hour < 5) return "🌙";
-  if (hour < 12) return "☀️";
-  if (hour < 17) return "🌤️";
-  if (hour < 21) return "🌅";
+function isNewYear(date: Date): boolean {
+  return date.getMonth() === 0 && date.getDate() <= 3;
+}
+
+function greeting(date: Date): string {
+  if (isHolidaySeason(date)) return "Season's greetings";
+  if (isNewYear(date)) return "Happy New Year";
+  const hour = date.getHours();
+  if (hour >= 5 && hour < 12) return "Good morning";
+  if (hour >= 12 && hour < 17) return "Good afternoon";
+  return "Good evening";
+}
+
+function greetingEmoji(date: Date): string {
+  if (isHolidaySeason(date)) return "❄️";
+  if (isNewYear(date)) return "🎉";
+  const hour = date.getHours();
+  if (hour >= 5 && hour < 12) return "☀️";
+  if (hour >= 12 && hour < 17) return "🌤️";
   return "🌙";
 }
-
-const PREVIEW = 3;
 
 const VERDICT_ICON = {
   hit: Check,
@@ -44,7 +49,6 @@ const VERDICT_ICON = {
 
 export default function Home() {
   const { user } = useAuth();
-  const router = useRouter();
   const [now, setNow] = useState(() => new Date());
   const [projects, setProjects] = useState<Project[]>([]);
   const [analytics, setAnalytics] = useState<AnalyticsData>({
@@ -60,10 +64,6 @@ export default function Home() {
     },
     playbook: [],
   });
-  const [showAll, setShowAll] = useState(false);
-  const [renamingId, setRenamingId] = useState<string | null>(null);
-  const [draftName, setDraftName] = useState("");
-  const [menuId, setMenuId] = useState<string | null>(null);
 
   useEffect(() => {
     setProjects([]);
@@ -80,7 +80,10 @@ export default function Home() {
           clips:
             (bp.clips?.length || 0) +
             (bp.takeSegments?.length > 1 ? bp.takeSegments.length : 0),
-          status: bp.status,
+          status: bp.postUrl ? bp.status : "draft",
+          verdict: bp.postUrl ? (bp.verdict ?? undefined) : undefined,
+          views: bp.postUrl ? (bp.views ?? undefined) : undefined,
+          url: bp.postUrl ?? undefined,
         }));
         setProjects(mapped);
       })
@@ -96,35 +99,34 @@ export default function Home() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.id]);
 
-  useEffect(() => {
-    function close(e: MouseEvent) {
-      const target = e.target as HTMLElement;
-      if (!target.closest(".history-menu")) setMenuId(null);
-    }
-    document.addEventListener("click", close);
-    return () => document.removeEventListener("click", close);
-  }, []);
+  const recentActivity = useMemo(
+    () =>
+      [...projects]
+        .sort((a, b) => b.updatedAt - a.updatedAt)
+        .slice(0, 5),
+    [projects],
+  );
 
-  function persist(next: Project[]) {
-    setProjects(next);
-  }
-
-  const visible = showAll ? projects : projects.slice(0, PREVIEW);
   const summary = analytics.summary;
   const posts = analytics.posts;
   const firstName = (user?.name ?? "there").split(" ")[0];
-  const hour = now.getHours();
-  const hello = useMemo(() => greeting(hour), [hour]);
-  const wave = useMemo(() => greetingEmoji(hour), [hour]);
+  const hello = useMemo(() => greeting(now), [now]);
+  const wave = useMemo(() => greetingEmoji(now), [now]);
+
+  const weekCutoff = now.getTime() - 7 * 24 * 60 * 60 * 1000;
+  const weeklyPosts = useMemo(
+    () => posts.filter((post) => (post.publishedAt ?? 0) >= weekCutoff),
+    [posts, weekCutoff],
+  );
 
   const best = posts.length > 0
     ? posts.reduce((top, post) => (post.views > top.views ? post : top), posts[0])
     : null;
 
   const aboveMedian = summary.median > 0
-    ? posts.filter((post) => post.views >= summary.median).length
+    ? weeklyPosts.filter((post) => post.views >= summary.median).length
     : 0;
-  const aboveShare = summary.posts > 0 ? Math.round((aboveMedian / summary.posts) * 100) : 0;
+  const aboveShare = weeklyPosts.length > 0 ? Math.round((aboveMedian / weeklyPosts.length) * 100) : 0;
 
   const cards = [
     {
@@ -215,7 +217,7 @@ export default function Home() {
                 </span>
               </div>
               <p className="panel__sub">
-                Daily views across your last 7 posts, against your median.
+                YouTube views from the last 7 days, against your median.
               </p>
             </div>
             <Link href="/analytics" className="panel__meta">
@@ -223,7 +225,13 @@ export default function Home() {
             </Link>
           </div>
           <div className="well">
-            <ViewsBars posts={posts} median={summary.median} />
+            <ViewsBars
+              posts={weeklyPosts}
+              median={summary.median}
+              maxBars={7}
+              emptyTitle="No Shorts posted this week"
+              emptyHint="Publish a Short from the editor to track this week's YouTube views."
+            />
           </div>
         </section>
 
@@ -255,187 +263,49 @@ export default function Home() {
         </section>
       </div>
 
-      <div className="dash__row">
-        <section className="panel">
-          <div className="panel__head">
-            <h2 className="panel__title">Recent tapes</h2>
-            {projects.length > PREVIEW ? (
-              <button
-                type="button"
-                className="panel__meta panel__action"
-                onClick={() => setShowAll((value) => !value)}
-              >
-                {showAll ? "Show less" : "View all"}
-              </button>
-            ) : null}
-          </div>
-
-          {visible.length === 0 ? (
-            <p className="panel__empty">No tapes yet. Open the editor and drop a long take.</p>
+      <section className="panel">
+        <div className="panel__head">
+          <h2 className="panel__title">Recent activity</h2>
+          <Link href="/history" className="panel__meta">
+            View all
+          </Link>
+        </div>
+        <div className="well well--list">
+          {recentActivity.length === 0 ? (
+            <p className="panel__empty">
+              No recent edit activity yet. Open the editor and drop a take to get started.
+            </p>
           ) : (
-            <motion.div className="well well--list" layout>
-              <AnimatePresence initial={false}>
-                {visible.map((project) => (
-                  <motion.article
-                    key={project.id}
-                    className="row"
-                    layout
-                    initial={{ opacity: 0, y: 10 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, x: -14, transition: { duration: DUR.fast, ease: EASE } }}
-                    transition={springSoft}
-                  >
-                    <span className="row__thumb" aria-hidden="true">
-                      <Film />
-                    </span>
+            recentActivity.map((project) => {
+              const isPosted = Boolean(project.url);
+              const Icon =
+                isPosted && project.verdict ? (VERDICT_ICON[project.verdict] ?? Minus) : Film;
+              const iconTone = isPosted ? (project.verdict ?? "posted") : "draft";
+              const clipLabel = project.clips === 1 ? "clip" : "clips";
+              const meta = isPosted
+                ? `${project.verdict ? project.verdict.toUpperCase() : "Posted"} · ${(project.views ?? 0).toLocaleString()} views · ${formatWhen(project.updatedAt)}`
+                : `Edited · ${project.clips} ${clipLabel} · ${formatWhen(project.updatedAt)}`;
 
-                    <div className="row__body">
-                      {renamingId === project.id ? (
-                        <input
-                          value={draftName}
-                          autoFocus
-                          onChange={(e) => setDraftName(e.target.value)}
-                          onBlur={commitRename}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") commitRename();
-                            if (e.key === "Escape") setRenamingId(null);
-                          }}
-                        />
-                      ) : (
-                        <p className="row__name">{project.name}</p>
-                      )}
-                      <p className="row__meta">
-                        {project.clips} clips · {formatWhen(project.updatedAt)}
-                      </p>
-                    </div>
-
-                    <span className={`pill is-${project.status}`}>{project.status}</span>
-
-                    <div className="history-menu">
-                      <button
-                        type="button"
-                        className="history-menu__dot"
-                        aria-haspopup="menu"
-                        aria-expanded={menuId === project.id}
-                        aria-label={`Actions for ${project.name}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setMenuId((open) => (open === project.id ? null : project.id));
-                        }}
-                      >
-                        <span />
-                        <span />
-                        <span />
-                      </button>
-                      <AnimatePresence>
-                        {menuId === project.id ? (
-                          <motion.div
-                            className="history-menu__list"
-                            role="menu"
-                            initial={{ opacity: 0, y: -6, scale: 0.96 }}
-                            animate={{ opacity: 1, y: 0, scale: 1 }}
-                            exit={{ opacity: 0, y: -6, scale: 0.96 }}
-                            transition={{ duration: DUR.fast, ease: EASE }}
-                          >
-                            <button
-                              type="button"
-                              role="menuitem"
-                              onClick={() => {
-                                setMenuId(null);
-                                router.push(`/editor?project=${project.id}`);
-                              }}
-                            >
-                              Re-edit
-                            </button>
-                            <button
-                              type="button"
-                              role="menuitem"
-                              onClick={() => startRename(project)}
-                            >
-                              Rename
-                            </button>
-                            <button
-                              type="button"
-                              role="menuitem"
-                              className="is-danger"
-                              onClick={() => {
-                                setMenuId(null);
-                                removeProject(project.id);
-                              }}
-                            >
-                              Delete
-                            </button>
-                          </motion.div>
-                        ) : null}
-                      </AnimatePresence>
-                    </div>
-                  </motion.article>
-                ))}
-              </AnimatePresence>
-            </motion.div>
+              return (
+                <Link
+                  key={project.id}
+                  href={`/editor?project=${project.id}`}
+                  className="row"
+                  style={{ textDecoration: "none", color: "inherit" }}
+                >
+                  <span className={`row__icon is-${iconTone}`} aria-hidden="true">
+                    <Icon />
+                  </span>
+                  <div className="row__body">
+                    <p className="row__name">{project.name}</p>
+                    <p className="row__meta">{meta}</p>
+                  </div>
+                </Link>
+              );
+            })
           )}
-        </section>
-
-        <section className="panel">
-          <div className="panel__head">
-            <h2 className="panel__title">Recent activity</h2>
-            <Link href="/analytics" className="panel__meta">
-              View all
-            </Link>
-          </div>
-          <div className="well well--list">
-            {posts.length === 0 ? (
-              <p className="panel__empty">No recent posts yet. Publish a cut to track activity.</p>
-            ) : (
-              posts
-                .slice()
-                .reverse()
-                .slice(0, 4)
-                .map((post) => {
-                  const Icon = VERDICT_ICON[post.verdict] ?? Minus;
-                  return (
-                    <article key={post.id} className="row">
-                      <span className={`row__icon is-${post.verdict}`} aria-hidden="true">
-                        <Icon />
-                      </span>
-                      <div className="row__body">
-                        <p className="row__name">{post.title}</p>
-                        <p className="row__meta">
-                          {post.views.toLocaleString()} views · {post.day}
-                        </p>
-                      </div>
-                    </article>
-                  );
-                })
-            )}
-          </div>
-        </section>
-      </div>
+        </div>
+      </section>
     </main>
   );
-
-  function startRename(project: Project) {
-    setMenuId(null);
-    setRenamingId(project.id);
-    setDraftName(project.name);
-  }
-
-  function commitRename() {
-    if (!renamingId) return;
-    const name = draftName.trim();
-    if (name) {
-      persist(
-        projects.map((project) =>
-          project.id === renamingId ? { ...project, name, updatedAt: Date.now() } : project,
-        ),
-      );
-    }
-    setRenamingId(null);
-  }
-
-  function removeProject(id: string) {
-    persist(projects.filter((project) => project.id !== id));
-    api.deleteProject(id).catch(() => {});
-    if (renamingId === id) setRenamingId(null);
-  }
 }

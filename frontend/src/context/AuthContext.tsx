@@ -6,13 +6,24 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import * as api from "@/api/client";
+import {
+  hasLocalDevicePasskey,
+  markLocalDevicePasskey,
+  registerDevicePasskey,
+  supportsPasskeys,
+} from "@/lib/passkey";
 import type { AuthSession, User } from "@/types";
 
 const STORAGE_KEY = "encore.user";
 const TOKEN_KEY = "encore.accessToken";
+const LAST_ACTIVE_KEY = "encore.lastActiveAt";
+const DEFAULT_IDLE_TIMEOUT_MS = 15 * 60 * 1000; // 15 minutes
 
 type AuthContextValue = {
   user: User | null;
@@ -27,6 +38,7 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 function clearStoredSession() {
   localStorage.removeItem(STORAGE_KEY);
   localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(LAST_ACTIVE_KEY);
   sessionStorage.removeItem(STORAGE_KEY);
   sessionStorage.removeItem(TOKEN_KEY);
 }
@@ -53,17 +65,103 @@ function activeStorage() {
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
+  const router = useRouter();
+  const pathname = usePathname();
   const [user, setUser] = useState<User | null>(null);
   const [ready, setReady] = useState(false);
+  const [idleTimeoutMs, setIdleTimeoutMs] = useState(DEFAULT_IDLE_TIMEOUT_MS);
+  const [passkeyPromptUser, setPasskeyPromptUser] = useState<User | null>(null);
+  const [passkeyBusy, setPasskeyBusy] = useState(false);
+  const [passkeyError, setPasskeyError] = useState<string | null>(null);
+  const idleTimerRef = useRef<number | null>(null);
+
+  const expireForInactivity = useCallback(() => {
+    void api.logoutSession();
+    setUser(null);
+    setPasskeyPromptUser(null);
+    clearStoredSession();
+    if (pathname !== "/signin" && pathname !== "/signup" && pathname !== "/") {
+      router.replace("/signin?reason=inactive");
+    }
+  }, [pathname, router]);
 
   useEffect(() => {
+    let stored: User | null = null;
     try {
-      setUser(readStoredSession());
+      stored = readStoredSession();
     } catch {
       clearStoredSession();
     }
+
+    if (!stored) {
+      setReady(true);
+      return;
+    }
+
+    // Check if client-side inactivity already exceeded the timeout before reload
+    const lastActive = Number(localStorage.getItem(LAST_ACTIVE_KEY) || 0);
+    if (lastActive && Date.now() - lastActive > DEFAULT_IDLE_TIMEOUT_MS) {
+      clearStoredSession();
+      void api.logoutSession();
+      setUser(null);
+      setReady(true);
+      return;
+    }
+
+    setUser(stored);
+    localStorage.setItem(LAST_ACTIVE_KEY, String(Date.now()));
     setReady(true);
+
+    // Validate session with the server and sync server's idle timeout setting
+    api
+      .checkSession()
+      .then((res) => {
+        if (res?.idleTimeoutSeconds) {
+          setIdleTimeoutMs(res.idleTimeoutSeconds * 1000);
+        }
+      })
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message : "";
+        if (msg.includes("401") || msg.toLowerCase().includes("inactivity") || msg.toLowerCase().includes("signed out")) {
+          expireForInactivity();
+        }
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Sliding inactivity timer — expires the session after idleTimeoutMs without interaction
+  useEffect(() => {
+    if (!user) return;
+
+    const resetTimer = () => {
+      try {
+        localStorage.setItem(LAST_ACTIVE_KEY, String(Date.now()));
+      } catch {
+        /* ignore */
+      }
+      if (idleTimerRef.current) {
+        window.clearTimeout(idleTimerRef.current);
+      }
+      idleTimerRef.current = window.setTimeout(() => {
+        expireForInactivity();
+      }, idleTimeoutMs);
+    };
+
+    resetTimer();
+    const events: (keyof WindowEventMap)[] = [
+      "mousemove",
+      "mousedown",
+      "keydown",
+      "touchstart",
+      "scroll",
+    ];
+    events.forEach((ev) => window.addEventListener(ev, resetTimer, { passive: true }));
+
+    return () => {
+      if (idleTimerRef.current) window.clearTimeout(idleTimerRef.current);
+      events.forEach((ev) => window.removeEventListener(ev, resetTimer));
+    };
+  }, [user, idleTimeoutMs, expireForInactivity]);
 
   const signIn = useCallback((session: AuthSession, remember = true) => {
     clearStoredSession();
@@ -71,6 +169,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(session.user);
     storage.setItem(STORAGE_KEY, JSON.stringify(session.user));
     storage.setItem(TOKEN_KEY, session.accessToken);
+    try {
+      localStorage.setItem(LAST_ACTIVE_KEY, String(Date.now()));
+    } catch {
+      /* ignore */
+    }
+    // First time signing in on this device -> prompt to generate a device passkey
+    if (supportsPasskeys() && !hasLocalDevicePasskey(session.user.id)) {
+      setPasskeyError(null);
+      setPasskeyPromptUser(session.user);
+    }
   }, []);
 
   const updateUser = useCallback((partial: Partial<User>) => {
@@ -83,16 +191,102 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const signOut = useCallback(() => {
+    void api.logoutSession();
     setUser(null);
+    setPasskeyPromptUser(null);
     clearStoredSession();
   }, []);
+
+  const handleCreatePasskey = async () => {
+    if (!passkeyPromptUser) return;
+    setPasskeyBusy(true);
+    setPasskeyError(null);
+    try {
+      await registerDevicePasskey(passkeyPromptUser.id);
+      setPasskeyPromptUser(null);
+    } catch (err) {
+      setPasskeyError(
+        err instanceof Error ? err.message : "Could not generate passkey on this device.",
+      );
+    } finally {
+      setPasskeyBusy(false);
+    }
+  };
+
+  const handleSkipPasskey = () => {
+    if (passkeyPromptUser) {
+      markLocalDevicePasskey(passkeyPromptUser.id);
+    }
+    setPasskeyPromptUser(null);
+  };
 
   const value = useMemo(
     () => ({ user, ready, signIn, updateUser, signOut }),
     [user, ready, signIn, updateUser, signOut],
   );
 
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+  return (
+    <AuthContext.Provider value={value}>
+      {children}
+      {passkeyPromptUser && user ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Set up device passkey"
+          style={{
+            position: "fixed",
+            right: "1.25rem",
+            bottom: "1.25rem",
+            zIndex: 1000,
+            maxWidth: "23rem",
+            padding: "1rem 1.15rem",
+            borderRadius: "14px",
+            background: "var(--popover, #141518)",
+            border: "1px solid var(--border, rgba(255,255,255,0.14))",
+            boxShadow: "0 18px 42px rgba(0,0,0,0.45)",
+            color: "var(--foreground, #fff)",
+          }}
+        >
+          <strong style={{ display: "block", fontSize: "0.95rem" }}>
+            Generate a passkey for this device
+          </strong>
+          <p
+            style={{
+              fontSize: "0.82rem",
+              color: "var(--muted-foreground, #a1a1aa)",
+              marginTop: "0.35rem",
+              lineHeight: 1.45,
+            }}
+          >
+            Sign in faster next time using your device&apos;s Windows Hello, Touch ID, Face ID, or PIN.
+          </p>
+          {passkeyError ? (
+            <p style={{ fontSize: "0.8rem", color: "#ef4444", marginTop: "0.45rem" }}>
+              {passkeyError}
+            </p>
+          ) : null}
+          <div style={{ display: "flex", gap: "0.5rem", marginTop: "0.85rem" }}>
+            <button
+              type="button"
+              className="btn btn--primary btn--small"
+              disabled={passkeyBusy}
+              onClick={handleCreatePasskey}
+            >
+              {passkeyBusy ? "Generating..." : "Create passkey"}
+            </button>
+            <button
+              type="button"
+              className="btn btn--ghost-solid btn--small"
+              disabled={passkeyBusy}
+              onClick={handleSkipPasskey}
+            >
+              Not now
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </AuthContext.Provider>
+  );
 }
 
 export function useAuth() {

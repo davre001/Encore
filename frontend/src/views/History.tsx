@@ -165,6 +165,8 @@ export default function History() {
       if (!live) return project;
       return {
         ...project,
+        name: live.title || project.name,
+        updatedAt: live.publishedAt ?? project.updatedAt,
         views: live.views,
         verdict: live.verdict,
         publishedAt: live.publishedAt ?? project.publishedAt,
@@ -172,6 +174,8 @@ export default function History() {
       };
     });
   }, [projects, analytics]);
+
+  const reviewWindowHours = analytics?.summary?.reviewWindowHours ?? 24;
 
   const all = useMemo(
     () =>
@@ -181,8 +185,9 @@ export default function History() {
         analytics?.summary?.median,
         nowMs,
         analytics?.posts ?? [],
+        reviewWindowHours,
       ),
-    [syncedProjects, overrides, analytics?.summary?.median, nowMs, analytics?.posts],
+    [syncedProjects, overrides, analytics?.summary?.median, nowMs, analytics?.posts, reviewWindowHours],
   );
   const shown = useMemo(
     () => sortHistory(all.filter((item) => matches(item, filter)), sort),
@@ -278,7 +283,7 @@ export default function History() {
           <h1>History</h1>
           <p>
             Published YouTube Shorts and projects still in draft. Videos are
-            reviewed 24 hours after upload.
+            reviewed {reviewWindowHours} hours after upload.
           </p>
         </div>
         <Link href="/editor" className="btn btn--primary">
@@ -356,6 +361,10 @@ export default function History() {
               const Icon = item.verdict ? VERDICT_ICON[item.verdict] : Film;
               const pillTone =
                 item.verdict === "pending" ? "draft" : (item.verdict ?? item.category);
+              const pillLabel =
+                item.verdict === "pending" && filter !== "pending"
+                  ? "reviewing"
+                  : item.status;
 
               return (
                 <StaggerItem
@@ -364,7 +373,7 @@ export default function History() {
                   className={`hist__item${open ? " is-open" : ""}`}
                   exit={{ opacity: 0, x: -14, transition: { duration: DUR.fast, ease: EASE } }}
                 >
-                  <div className="hist__row">
+                  <div className={filter === "pending" ? "hist__row hist__row--reviewing" : "hist__row"}>
                     <span
                       className={`row__icon is-${pillTone}`}
                       aria-hidden="true"
@@ -414,7 +423,7 @@ export default function History() {
                     )}
 
                     <span className={`pill is-${pillTone}`}>
-                      {item.status}
+                      {pillLabel}
                     </span>
 
                     <div className="hist__actions">

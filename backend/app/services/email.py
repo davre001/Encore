@@ -140,3 +140,231 @@ Verification Code: >>> {code} <<< (Valid for 15 minutes)
 
     logger.error("Password reset email not sent: SMTP is not configured.")
     return False
+
+
+def _send_email(to_email: str, subject: str, text_body: str, html_body: str) -> bool:
+    """Shared email transport (Resend -> SMTP -> debug log)."""
+    if resend_configured():
+        resend_api_key = _resend_api_key()
+        try:
+            with httpx.Client(timeout=15) as client:
+                resp = client.post(
+                    f"{RESEND_BASE_URL}/emails",
+                    headers={
+                        "Authorization": f"Bearer {resend_api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json={
+                        "from": EMAILS_FROM,
+                        "to": [to_email],
+                        "subject": subject,
+                        "text": text_body,
+                        "html": html_body,
+                    },
+                )
+            if 200 <= resp.status_code < 300:
+                logger.info("Email sent to %s via Resend (%s)", to_email, subject)
+                return True
+            logger.error("Resend email failed: HTTP %s: %s", resp.status_code, resp.text)
+        except Exception as exc:
+            logger.error("Resend email failed: %s: %s", type(exc).__name__, exc)
+
+    if SMTP_HOST and SMTP_USER and SMTP_PASSWORD:
+        try:
+            msg = MIMEMultipart("alternative")
+            msg["Subject"] = subject
+            msg["From"] = EMAILS_FROM
+            msg["To"] = to_email
+            msg.attach(MIMEText(text_body, "plain"))
+            msg.attach(MIMEText(html_body, "html"))
+            envelope_from = parseaddr(EMAILS_FROM)[1] or SMTP_USER
+            with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=10) as server:
+                server.starttls()
+                server.login(SMTP_USER, SMTP_PASSWORD)
+                server.sendmail(envelope_from, [to_email], msg.as_string())
+            logger.info("Email sent to %s via SMTP (%s)", to_email, subject)
+            return True
+        except Exception as exc:
+            logger.error("SMTP email failed: %s: %s", type(exc).__name__, exc)
+
+    if EMAIL_DEBUG_LOG_CODES:
+        print(f"\n[ENCORE REVIEW EMAIL] To: {to_email} | {subject}\n{text_body}\n", flush=True)
+        return True
+
+    logger.warning("Review email not sent to %s: no email provider configured.", to_email)
+    return False
+
+
+def send_performance_review_email(
+    *,
+    to_email: str,
+    title: str,
+    post_url: str | None,
+    views: int,
+    likes: int,
+    comments: int,
+    median: int,
+    verdict: str,
+    window_hours: int = 24,
+    reasons: list[str] | None = None,
+    suggestions: list[str] | None = None,
+) -> bool:
+    """Send the post-upload performance review email after the user's chosen
+    window (24h, 48h, or 72h):
+      - hit:  congratulatory message + stats
+      - mid:  stats + things that can be improved
+      - flop: stats + what went wrong + practical solutions
+    """
+    verdict_norm = verdict.lower()
+    badge_color = {"hit": "#22c55e", "mid": "#f59e0b", "flop": "#ef4444"}.get(
+        verdict_norm, "#94a3b8"
+    )
+    verdict_label = {"hit": "Hit", "mid": "Mid", "flop": "Flop"}.get(
+        verdict_norm, verdict_norm.title()
+    )
+
+    if verdict_norm == "hit":
+        subject = f"Congrats! Your Short hit {views:,} views after {window_hours}h"
+        headline = "Congrats — your Short landed as a Hit!"
+        intro = (
+            f"After {window_hours} hours live on YouTube, \"{title}\" outperformed your "
+            f"channel median ({median:,} views). Keep leaning into this style and energy!"
+        )
+    elif verdict_norm == "mid":
+        subject = f"{window_hours}h Review: \"{title}\" landed Mid ({views:,} views)"
+        headline = f"Your {window_hours}-hour review is ready: Mid"
+        intro = (
+            f"After {window_hours} hours live, \"{title}\" performed right around your "
+            f"middle range. Here are a few things you can improve to push the next one into a hit."
+        )
+    else:
+        subject = f"{window_hours}h Review: \"{title}\" flopped ({views:,} views)"
+        headline = f"Your {window_hours}-hour review is ready: Flop"
+        intro = (
+            f"After {window_hours} hours live, \"{title}\" didn't reach the audience it deserved. "
+            "Encore watched the video and checked its YouTube stats — here's what went wrong and what to try instead."
+        )
+
+    reasons_list = [r.strip() for r in (reasons or []) if r.strip()]
+    suggestions_list = [s.strip() for s in (suggestions or []) if s.strip()]
+
+    text_parts = [
+        headline,
+        "",
+        intro,
+        "",
+        f"Verdict: {verdict_label}",
+        f"Views: {views:,} (Median: {median:,})",
+        f"Likes: {likes:,} | Comments: {comments:,}",
+    ]
+    if post_url:
+        text_parts.append(f"Watch on YouTube: {post_url}")
+
+    if verdict_norm == "flop" and reasons_list:
+        text_parts.append("\nWhat went wrong:")
+        text_parts.extend(f"- {r}" for r in reasons_list)
+    if verdict_norm in {"flop", "mid"} and suggestions_list:
+        heading = "What to try instead:" if verdict_norm == "flop" else "Things you can improve:"
+        text_parts.append(f"\n{heading}")
+        text_parts.extend(f"- {s}" for s in suggestions_list)
+    text_parts.append("\n— Encore")
+    text_body = "\n".join(text_parts)
+
+    def _html_list(section_title: str, items: list[str]) -> str:
+        if not items:
+            return ""
+        lis = "".join(f"<li style='margin-bottom:6px;color:#e4e4e7;'>{item}</li>" for item in items)
+        return (
+            f"<h3 style='margin:20px 0 8px;color:#ffffff;font-size:15px;'>{section_title}</h3>"
+            f"<ul style='margin:0;padding-left:18px;font-size:14px;line-height:1.5;'>{lis}</ul>"
+        )
+
+    extra_html = ""
+    if verdict_norm == "flop":
+        extra_html += _html_list("What went wrong", reasons_list)
+        extra_html += _html_list("What to try instead", suggestions_list)
+    elif verdict_norm == "mid":
+        extra_html += _html_list("Things you can improve", suggestions_list)
+
+    link_html = (
+        f"<p style='margin-top:20px;'><a href='{post_url}' style='color:#f97316;text-decoration:underline;'>Watch on YouTube</a></p>"
+        if post_url
+        else ""
+    )
+
+    html_body = f"""
+    <!DOCTYPE html>
+    <html>
+      <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #0c0d0e; color: #f4f4f5; padding: 24px;">
+        <div style="max-width: 540px; margin: 0 auto; background: #18191b; border: 1px solid #27272a; border-radius: 16px; padding: 28px;">
+          <span style="display:inline-block;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:700;background:rgba(255,255,255,0.08);color:{badge_color};text-transform:uppercase;">
+            {verdict_label} · {window_hours}h review
+          </span>
+          <h2 style="margin:12px 0 8px;color:#ffffff;">{headline}</h2>
+          <p style="color:#a1a1aa;font-size:14px;line-height:1.5;">{intro}</p>
+          <div style="background:#27272a;border-radius:12px;padding:14px 16px;margin:18px 0;font-size:14px;">
+            <div><strong>Views:</strong> {views:,} <span style="color:#a1a1aa;">(median {median:,})</span></div>
+            <div style="margin-top:4px;"><strong>Likes:</strong> {likes:,} &nbsp;·&nbsp; <strong>Comments:</strong> {comments:,}</div>
+          </div>
+          {extra_html}
+          {link_html}
+          <p style="color:#71717a;font-size:12px;margin-top:24px;">Sent automatically by Encore after your {window_hours}-hour review window.</p>
+        </div>
+      </body>
+    </html>
+    """
+
+    return _send_email(to_email, subject, text_body, html_body)
+
+
+def send_new_device_login_email(
+    *,
+    to_email: str,
+    device: str,
+    ip: str,
+    when_label: str,
+    settings_url: str,
+) -> bool:
+    """Alert the user by email when their account is signed in from a new or
+    unrecognized device/browser.
+    """
+    subject = f"New sign-in to your Encore account ({device})"
+    text_body = (
+        f"Hello,\n\n"
+        f"We noticed a sign-in to your Encore account from an unrecognized device or browser:\n\n"
+        f"Device: {device}\n"
+        f"IP address: {ip}\n"
+        f"Time: {when_label}\n\n"
+        f"If this was you, no action is needed.\n"
+        f"If you don't recognize this sign-in, open Security settings to sign out of all devices immediately:\n"
+        f"{settings_url}\n\n"
+        f"— Encore"
+    )
+    html_body = f"""
+    <!DOCTYPE html>
+    <html>
+      <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #0c0d0e; color: #f4f4f5; padding: 24px;">
+        <div style="max-width: 520px; margin: 0 auto; background: #18191b; border: 1px solid #27272a; border-radius: 16px; padding: 28px;">
+          <h2 style="margin-top: 0; color: #ffffff;">New sign-in detected</h2>
+          <p style="color: #a1a1aa; font-size: 14px; line-height: 1.5;">
+            Your Encore account was just signed in from a new or unrecognized device or browser.
+          </p>
+          <div style="background: #27272a; border-radius: 12px; padding: 14px 16px; margin: 18px 0; font-size: 14px; line-height: 1.6;">
+            <div><strong>Device:</strong> {device}</div>
+            <div><strong>IP address:</strong> {ip}</div>
+            <div><strong>Time:</strong> {when_label}</div>
+          </div>
+          <p style="color: #a1a1aa; font-size: 14px; line-height: 1.5;">
+            If this was you, you can safely ignore this email. If you don't recognize this activity,
+            sign out of all devices right away in your Security settings:
+          </p>
+          <p style="margin-top: 18px;">
+            <a href="{settings_url}" style="display:inline-block;padding:10px 18px;border-radius:999px;background:#f97316;color:#ffffff;text-decoration:none;font-weight:600;font-size:14px;">
+              Review active devices
+            </a>
+          </p>
+        </div>
+      </body>
+    </html>
+    """
+    return _send_email(to_email, subject, text_body, html_body)

@@ -15,6 +15,8 @@ type ViewsBarsProps = {
   posts: PostItem[];
   median: number;
   maxBars?: number;
+  emptyTitle?: string;
+  emptyHint?: string;
 };
 
 const W = 640;
@@ -37,7 +39,13 @@ function short(value: number) {
  * and a floating legend pill carrying the week's total. Hand-rolled SVG — no
  * charting dependency. Bars grow up from the baseline on reveal.
  */
-export default function ViewsBars({ posts, median, maxBars = 10 }: ViewsBarsProps) {
+export default function ViewsBars({
+  posts,
+  median,
+  maxBars = 10,
+  emptyTitle = "No published posts yet",
+  emptyHint = "Post cuts or connect your YouTube channel to see views compared against your median.",
+}: ViewsBarsProps) {
   const reduced = useReducedMotionSafe();
 
   if (!posts || posts.length === 0) {
@@ -50,9 +58,9 @@ export default function ViewsBars({ posts, median, maxBars = 10 }: ViewsBarsProp
           color: "var(--text-muted, #888)",
         }}
       >
-        <p style={{ fontWeight: 500, fontSize: "0.95rem" }}>No published posts yet</p>
+        <p style={{ fontWeight: 500, fontSize: "0.95rem" }}>{emptyTitle}</p>
         <p style={{ fontSize: "0.85rem", marginTop: 6, opacity: 0.8 }}>
-          Post cuts or connect your YouTube channel to see views compared against your median.
+          {emptyHint}
         </p>
       </div>
     );

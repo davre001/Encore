@@ -80,7 +80,7 @@ export function useGoogleSignIn() {
           sub: user.id,
         });
         signIn(synced);
-        router.push("/home");
+        router.push(synced.user.onboarded ? "/home" : "/onboarding");
         return;
       }
     } catch (e) {

@@ -16,6 +16,8 @@ import type {
   PlaybookRow,
   PostCheck,
   ProjectState,
+  SessionItem,
+  User,
   Video,
   YouTubeStatus,
 } from "../types";
@@ -312,14 +314,155 @@ export async function getAiSettings(): Promise<AiSettings> {
 }
 
 export async function updateAiSettings(
-  aiPermissionMode: AiSettings["aiPermissionMode"]
+  aiPermissionMode?: AiSettings["aiPermissionMode"],
+  reviewWindowHours?: AiSettings["reviewWindowHours"],
 ): Promise<AiSettings> {
+  const payload: Record<string, unknown> = {};
+  if (aiPermissionMode) payload.aiPermissionMode = aiPermissionMode;
+  if (reviewWindowHours !== undefined) payload.reviewWindowHours = reviewWindowHours;
   const res = await fetch(`${API}/settings/ai`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json", ...userHeaders() },
-    body: JSON.stringify({ aiPermissionMode }),
+    body: JSON.stringify(payload),
   });
   return handleResponse<AiSettings>(res);
+}
+
+export async function exportUserData(): Promise<Record<string, unknown>> {
+  const res = await fetch(`${API}/settings/export`, {
+    headers: userHeaders(),
+  });
+  return handleResponse<Record<string, unknown>>(res);
+}
+
+export async function listSessions(): Promise<SessionItem[]> {
+  const res = await fetch(`${API}/auth/sessions`, {
+    headers: userHeaders(),
+  });
+  return handleResponse<SessionItem[]>(res);
+}
+
+export async function revokeSession(sessionId: string): Promise<{ message: string }> {
+  const res = await fetch(`${API}/auth/sessions/${encodeURIComponent(sessionId)}`, {
+    method: "DELETE",
+    headers: userHeaders(),
+  });
+  return handleResponse<{ message: string }>(res);
+}
+
+export async function signOutAllDevices(): Promise<{ message: string }> {
+  const res = await fetch(`${API}/auth/sessions/sign-out-all`, {
+    method: "POST",
+    headers: userHeaders(),
+  });
+  return handleResponse<{ message: string }>(res);
+}
+
+export async function requestPasswordChangeCode(
+  currentPassword: string,
+): Promise<{ message: string }> {
+  const res = await fetch(`${API}/auth/change-password/request`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...userHeaders() },
+    body: JSON.stringify({ currentPassword }),
+  });
+  return handleResponse<{ message: string }>(res);
+}
+
+export async function confirmPasswordChange(
+  code: string,
+  newPassword: string,
+  confirmPassword: string,
+): Promise<{ message: string }> {
+  const res = await fetch(`${API}/auth/change-password/confirm`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...userHeaders() },
+    body: JSON.stringify({ code, newPassword, confirmPassword }),
+  });
+  return handleResponse<{ message: string }>(res);
+}
+
+export async function logoutSession(): Promise<void> {
+  await fetch(`${API}/auth/logout`, {
+    method: "POST",
+    credentials: "include",
+    headers: userHeaders(),
+  }).catch(() => {});
+}
+
+export async function checkSession(): Promise<{
+  user: AuthSession["user"];
+  idleTimeoutSeconds: number;
+}> {
+  const res = await fetch(`${API}/auth/session`, {
+    credentials: "include",
+    headers: userHeaders(),
+  });
+  return handleResponse(res);
+}
+
+export async function startGitHubAuth(): Promise<{ authUrl: string }> {
+  const res = await fetch(`${API}/auth/github/start`, {
+    credentials: "include",
+  });
+  return handleResponse<{ authUrl: string }>(res);
+}
+
+export async function exchangeGitHubCode(code: string): Promise<AuthSession> {
+  const res = await fetch(`${API}/auth/github/exchange`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code }),
+  });
+  return handleResponse<AuthSession>(res);
+}
+
+export async function getPasskeyRegisterOptions(): Promise<any> {
+  const res = await fetch(`${API}/auth/passkey/register/options`, {
+    method: "POST",
+    credentials: "include",
+    headers: userHeaders(),
+  });
+  return handleResponse(res);
+}
+
+export async function verifyPasskeyRegister(payload: {
+  credentialId: string;
+  publicKey: string;
+  clientDataJSON: string;
+  transports: string[];
+}): Promise<{ message: string }> {
+  const res = await fetch(`${API}/auth/passkey/register/verify`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json", ...userHeaders() },
+    body: JSON.stringify(payload),
+  });
+  return handleResponse<{ message: string }>(res);
+}
+
+export async function getPasskeyLoginOptions(email?: string): Promise<any> {
+  const res = await fetch(`${API}/auth/passkey/login/options`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email: email?.trim() || null }),
+  });
+  return handleResponse(res);
+}
+
+export async function verifyPasskeyLogin(payload: {
+  credentialId: string;
+  clientDataJSON: string;
+}): Promise<AuthSession> {
+  const res = await fetch(`${API}/auth/passkey/login/verify`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return handleResponse<AuthSession>(res);
 }
 
 /** Clear proposed moments and rerun AI analysis for an existing upload. */
@@ -690,6 +833,22 @@ export async function syncGoogleUser(input: {
     body: JSON.stringify(input),
   });
   return handleResponse<AuthSession>(res);
+}
+
+export async function updateProfile(payload: {
+  name?: string;
+  handle?: string;
+  niche?: string;
+  bio?: string;
+  onboarded?: boolean;
+}): Promise<User> {
+  const res = await fetch(`${API}/auth/profile`, {
+    method: "PATCH",
+    credentials: "include",
+    headers: { "Content-Type": "application/json", ...userHeaders() },
+    body: JSON.stringify(payload),
+  });
+  return handleResponse<User>(res);
 }
 
 /** Request a 6-digit password reset verification code. */

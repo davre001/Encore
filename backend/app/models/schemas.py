@@ -292,8 +292,20 @@ class UserResponse(CamelModel):
     email: str
     name: str
     picture: Optional[str] = None
+    handle: Optional[str] = None
+    niche: Optional[str] = None
+    bio: Optional[str] = None
+    onboarded: bool = False
     auth_provider: str = "local"
     created_at: int
+
+
+class UserProfileUpdate(CamelModel):
+    name: Optional[str] = None
+    handle: Optional[str] = None
+    niche: Optional[str] = None
+    bio: Optional[str] = None
+    onboarded: Optional[bool] = None
 
 
 class AuthResponse(CamelModel):
@@ -318,14 +330,19 @@ class MessageResponse(CamelModel):
     status: str = "ok"
 
 
+ReviewWindowHours = Literal[24, 48, 72]
+
+
 class AiSettings(CamelModel):
     user_id: Optional[str] = None
     ai_permission_mode: Literal["auto", "ask"] = "ask"
+    review_window_hours: ReviewWindowHours = 24
     updated_at: int
 
 
 class AiSettingsUpdate(CamelModel):
-    ai_permission_mode: Literal["auto", "ask"]
+    ai_permission_mode: Optional[Literal["auto", "ask"]] = None
+    review_window_hours: Optional[ReviewWindowHours] = None
 
 
 # --- Project schemas -------------------------------------------------------
@@ -449,6 +466,25 @@ class FlopDiagnosisResponse(CamelModel):
     watched_video: bool = False
 
 
+class SessionItem(CamelModel):
+    id: str
+    device: str
+    ip: str
+    created_at: int
+    last_active_at: int
+    current: bool = False
+
+
+class ChangePasswordRequestCode(CamelModel):
+    current_password: str
+
+
+class ChangePasswordConfirm(CamelModel):
+    code: str
+    new_password: str
+    confirm_password: str
+
+
 class AnalyticsSummary(CamelModel):
     posts: int = 0
     total_views: int = 0
@@ -457,6 +493,7 @@ class AnalyticsSummary(CamelModel):
     hits: int = 0
     flops: int = 0
     mids: int = 0
+    review_window_hours: ReviewWindowHours = 24
 
 
 class PlaybookRow(CamelModel):

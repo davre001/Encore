@@ -53,6 +53,15 @@ AUTH_SECRET = (
     or secrets.token_urlsafe(32)
 )
 AUTH_TOKEN_TTL_SECONDS = int(os.getenv("AUTH_TOKEN_TTL_SECONDS", str(60 * 60 * 24 * 7)))
+SESSION_IDLE_TIMEOUT_SECONDS = int(float(os.getenv("SESSION_IDLE_TIMEOUT_MINUTES", "15")) * 60)
+
+# --- GitHub OAuth ----------------------------------------------------------
+GITHUB_CLIENT_ID = os.getenv("GITHUB_CLIENT_ID", "").strip()
+GITHUB_CLIENT_SECRET = os.getenv("GITHUB_CLIENT_SECRET", "").strip()
+GITHUB_REDIRECT_URI = os.getenv(
+    "GITHUB_REDIRECT_URI",
+    "http://127.0.0.1:5000/api/auth/github/callback",
+).strip()
 
 # --- Tuning ----------------------------------------------------------------
 WHISPER_MODEL = os.getenv("WHISPER_MODEL", "base")

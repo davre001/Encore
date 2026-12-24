@@ -1,4 +1,4 @@
-﻿"""Security utilities: password hashing and password strength detection."""
+"""Security utilities: password hashing and password strength detection."""
 
 import base64
 import hashlib
@@ -47,11 +47,13 @@ def _sign(message: str) -> str:
     return _b64url_encode(digest)
 
 
-def create_access_token(user_id: str) -> str:
+def create_access_token(user_id: str, session_id: str | None = None) -> str:
     """Create a compact HS256 JWT carrying the authenticated Encore user id."""
     now = int(time.time())
     header = {"alg": "HS256", "typ": "JWT"}
-    payload = {"sub": user_id, "iat": now, "exp": now + AUTH_TOKEN_TTL_SECONDS}
+    payload: dict[str, Any] = {"sub": user_id, "iat": now, "exp": now + AUTH_TOKEN_TTL_SECONDS}
+    if session_id:
+        payload["sid"] = session_id
     encoded_header = _b64url_encode(json.dumps(header, separators=(",", ":")).encode("utf-8"))
     encoded_payload = _b64url_encode(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
     signing_input = f"{encoded_header}.{encoded_payload}"

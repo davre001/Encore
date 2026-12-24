@@ -171,14 +171,16 @@
 
 .hist__row {
   display: grid;
-  /* icon · body · views · pill · actions. The actions cell holds the row's
-     Continue/Re-cut button plus the three-dot control; sizing it `auto` (rather
-     than a fixed dot width) lets every row share one column width, so the pills
-     and controls still land on the same vertical line across rows. */
-  grid-template-columns: auto minmax(0, 1fr) auto auto auto;
+  /* icon · body · views · pill · actions. Fixed right-hand tracks keep views,
+     status pills, and action buttons aligned on the same vertical lines across rows. */
+  grid-template-columns: auto minmax(0, 1fr) 4.5rem 5.5rem 9.25rem;
   align-items: center;
   gap: 0.85rem;
   padding: 0.95rem 1.1rem;
+}
+
+.hist__row--reviewing {
+  grid-template-columns: auto minmax(0, 1fr) 4.5rem 9.5rem 9.25rem;
 }
 
 .hist__views {
@@ -202,6 +204,8 @@
 
 .hist__row .pill {
   justify-self: end;
+  white-space: nowrap;
+  text-align: center;
 }
 
 .hist__actions {
@@ -375,7 +379,8 @@
 }
 
 @media (max-width: 760px) {
-  .hist__row {
+  .hist__row,
+  .hist__row--reviewing {
     grid-template-columns: auto minmax(0, 1fr) auto;
     row-gap: 0.5rem;
     align-items: start;

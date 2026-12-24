@@ -5,13 +5,31 @@ import { DUR, EASE, VIEWPORT } from "@/lib/motion";
 import { useReducedMotionSafe } from "@/components/motion/useReducedMotionSafe";
 import type { AnalyticsPostItem } from "@/types";
 
+export type AnalyticsRange = "week" | "month" | "6m" | "year";
+
 type WeeklyPostsChartProps = {
   posts: AnalyticsPostItem[];
+  range?: AnalyticsRange;
+};
+
+type Bucket = {
+  key: string;
+  label: string;
+  tooltipLabel: string;
+  views: number;
+  count: number;
 };
 
 const W = 520;
 const H = 250;
 const PAD = { top: 44, right: 16, bottom: 30, left: 44 };
+
+const RANGE_PILL: Record<AnalyticsRange, string> = {
+  week: "Last 7 days",
+  month: "Last 30 days",
+  "6m": "Past 6 months",
+  year: "Past year",
+};
 
 function niceMax(value: number) {
   if (value <= 0) return 10;
@@ -29,44 +47,102 @@ function dayKey(date: Date) {
   ).padStart(2, "0")}`;
 }
 
-/**
- * Last 7 days of YouTube Shorts activity — daily YouTube views and upload
- * counts derived directly from each video's publishedAt timestamp.
- */
-export default function WeeklyPostsChart({ posts }: WeeklyPostsChartProps) {
-  const reduced = useReducedMotionSafe();
+function monthKey(date: Date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
+}
 
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
+function buildBuckets(posts: AnalyticsPostItem[], range: AnalyticsRange): Bucket[] {
+  const now = new Date();
+  now.setHours(0, 0, 0, 0);
 
-  const buckets = Array.from({ length: 7 }, (_, i) => {
-    const d = new Date(today);
-    d.setDate(today.getDate() - (6 - i));
+  if (range === "week") {
+    const buckets: Bucket[] = Array.from({ length: 7 }, (_, i) => {
+      const d = new Date(now);
+      d.setDate(now.getDate() - (6 - i));
+      return {
+        key: dayKey(d),
+        label: d.toLocaleDateString("en-US", { weekday: "short" }),
+        tooltipLabel: d.toLocaleDateString("en-US", { month: "short", day: "numeric" }),
+        views: 0,
+        count: 0,
+      };
+    });
+    const byKey = new Map(buckets.map((b) => [b.key, b]));
+    for (const post of posts) {
+      if (!post.publishedAt) continue;
+      const bucket = byKey.get(dayKey(new Date(post.publishedAt)));
+      if (!bucket) continue;
+      bucket.views += post.views;
+      bucket.count += 1;
+    }
+    return buckets;
+  }
+
+  if (range === "month") {
+    // 5 rolling 6-day buckets covering the last 30 days
+    const bucketCount = 5;
+    const spanDays = 6;
+    const endMs = now.getTime() + 24 * 60 * 60 * 1000;
+    const startMs = endMs - bucketCount * spanDays * 24 * 60 * 60 * 1000;
+    const buckets: Bucket[] = Array.from({ length: bucketCount }, (_, i) => {
+      const bStart = new Date(startMs + i * spanDays * 24 * 60 * 60 * 1000);
+      const bEnd = new Date(startMs + (i + 1) * spanDays * 24 * 60 * 60 * 1000 - 1);
+      const startLabel = bStart.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+      const endLabel = bEnd.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+      return {
+        key: `m-${i}`,
+        label: startLabel,
+        tooltipLabel: `${startLabel} – ${endLabel}`,
+        views: 0,
+        count: 0,
+      };
+    });
+    for (const post of posts) {
+      if (!post.publishedAt) continue;
+      if (post.publishedAt < startMs || post.publishedAt >= endMs) continue;
+      const idx = Math.min(
+        bucketCount - 1,
+        Math.floor((post.publishedAt - startMs) / (spanDays * 24 * 60 * 60 * 1000)),
+      );
+      buckets[idx].views += post.views;
+      buckets[idx].count += 1;
+    }
+    return buckets;
+  }
+
+  const monthsCount = range === "6m" ? 6 : 12;
+  const buckets: Bucket[] = Array.from({ length: monthsCount }, (_, i) => {
+    const d = new Date(now.getFullYear(), now.getMonth() - (monthsCount - 1 - i), 1);
     return {
-      key: dayKey(d),
-      label: d.toLocaleDateString("en-US", { weekday: "short" }),
-      dateLabel: d.toLocaleDateString("en-US", { month: "short", day: "numeric" }),
+      key: monthKey(d),
+      label: d.toLocaleDateString("en-US", { month: "short" }),
+      tooltipLabel: d.toLocaleDateString("en-US", { month: "long", year: "numeric" }),
       views: 0,
       count: 0,
-      titles: [] as string[],
     };
   });
-
   const byKey = new Map(buckets.map((b) => [b.key, b]));
   for (const post of posts) {
     if (!post.publishedAt) continue;
-    const key = dayKey(new Date(post.publishedAt));
-    const bucket = byKey.get(key);
+    const bucket = byKey.get(monthKey(new Date(post.publishedAt)));
     if (!bucket) continue;
     bucket.views += post.views;
     bucket.count += 1;
-    bucket.titles.push(post.title);
   }
+  return buckets;
+}
 
+/**
+ * YouTube Shorts activity chart over the selected window (week, month, 6 months, or year),
+ * aggregated directly from each video's real YouTube publishedAt timestamp.
+ */
+export default function WeeklyPostsChart({ posts, range = "week" }: WeeklyPostsChartProps) {
+  const reduced = useReducedMotionSafe();
+  const buckets = buildBuckets(posts, range);
   const totalPosts = buckets.reduce((sum, b) => sum + b.count, 0);
   const totalViews = buckets.reduce((sum, b) => sum + b.views, 0);
 
-  if (posts.length === 0) {
+  if (totalPosts === 0) {
     return (
       <div
         className="chart-empty"
@@ -76,9 +152,11 @@ export default function WeeklyPostsChart({ posts }: WeeklyPostsChartProps) {
           color: "var(--text-muted, #888)",
         }}
       >
-        <p style={{ fontWeight: 500, fontSize: "0.95rem" }}>No YouTube uploads yet</p>
+        <p style={{ fontWeight: 500, fontSize: "0.95rem" }}>
+          No YouTube uploads in {RANGE_PILL[range].toLowerCase()}
+        </p>
         <p style={{ fontSize: "0.85rem", marginTop: 6, opacity: 0.8 }}>
-          Publish a Short from the editor to track daily YouTube views here.
+          Try a wider time range or publish a Short from the editor.
         </p>
       </div>
     );
@@ -90,7 +168,7 @@ export default function WeeklyPostsChart({ posts }: WeeklyPostsChartProps) {
   const top = niceMax(Math.max(...buckets.map((b) => b.views), 0));
 
   const band = plotW / buckets.length;
-  const barW = Math.min(band * 0.52, 42);
+  const barW = Math.min(band * 0.54, 42);
 
   const bars = buckets.map((bucket, index) => {
     const barH = bucket.views > 0 ? Math.max(4, (bucket.views / top) * plotH) : 0;
@@ -112,7 +190,7 @@ export default function WeeklyPostsChart({ posts }: WeeklyPostsChartProps) {
       className="chart"
       viewBox={`0 0 ${W} ${H}`}
       role="img"
-      aria-label={`${totalPosts} YouTube Shorts posted in the last 7 days with ${totalViews.toLocaleString()} total views`}
+      aria-label={`${totalPosts} YouTube Shorts in ${RANGE_PILL[range]} with ${totalViews.toLocaleString()} total views`}
     >
       {ticks.map((tick) => (
         <g key={tick.value}>
@@ -145,10 +223,10 @@ export default function WeeklyPostsChart({ posts }: WeeklyPostsChartProps) {
               initial={reduced ? { y: bar.y, height: bar.h } : { y: baseY, height: 0 }}
               whileInView={{ y: bar.y, height: bar.h }}
               viewport={VIEWPORT}
-              transition={{ duration: DUR.base, ease: EASE, delay: 0.08 + index * 0.05 }}
+              transition={{ duration: DUR.base, ease: EASE, delay: 0.06 + index * 0.04 }}
             >
               <title>
-                {`${bar.dateLabel}: ${bar.count} Short${bar.count === 1 ? "" : "s"}, ${bar.views.toLocaleString()} views`}
+                {`${bar.tooltipLabel}: ${bar.count} Short${bar.count === 1 ? "" : "s"}, ${bar.views.toLocaleString()} views`}
               </title>
             </motion.rect>
           ) : null}
@@ -178,9 +256,9 @@ export default function WeeklyPostsChart({ posts }: WeeklyPostsChartProps) {
       ))}
 
       <g className="chart__pill">
-        <rect x={PAD.left + 4} y={6} width={166} height={42} rx={10} />
+        <rect x={PAD.left + 4} y={6} width={178} height={42} rx={10} />
         <text x={PAD.left + 16} y={23} className="chart__pill-label">
-          Last 7 days
+          {RANGE_PILL[range]}
         </text>
         <text x={PAD.left + 16} y={40} className="chart__pill-value">
           {totalPosts} {totalPosts === 1 ? "Short" : "Shorts"} · {totalViews.toLocaleString()} views

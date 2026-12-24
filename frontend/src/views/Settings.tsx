@@ -1,13 +1,16 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { Download, FileUp, Laptop, LogOut } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import Reveal from "@/components/motion/Reveal";
 import { Stagger, StaggerItem } from "@/components/motion/Stagger";
 import { DUR, EASE } from "@/lib/motion";
 import { useAuth } from "@/context/AuthContext";
 import * as api from "@/api/client";
-import type { AiSettings, MindTransport, YouTubeStatus } from "@/types";
+import { formatWhen } from "@/lib/mockProjects";
+import type { AiSettings, ReviewWindowHours, SessionItem, YouTubeStatus } from "@/types";
 import {
   defaultSettings,
   loadSettings,
@@ -15,10 +18,16 @@ import {
   type SettingsState,
 } from "@/lib/mockSettings";
 
+const REVIEW_WINDOWS: { hours: ReviewWindowHours; label: string }[] = [
+  { hours: 24, label: "24 hours" },
+  { hours: 48, label: "48 hours" },
+  { hours: 72, label: "72 hours" },
+];
+
 const BADGE_TONES = {
   ok: { background: "rgba(34, 197, 94, 0.15)", color: "var(--success, #22c55e)" },
   warn: { background: "rgba(245, 158, 11, 0.15)", color: "var(--warning, #f59e0b)" },
-  idle: { background: "rgba(148, 163, 184, 0.15)", color: "var(--muted, #94a3b8)" },
+  idle: { background: "rgba(148, 163, 184, 0.15)", color: "var(--mute, #94a3b8)" },
 } as const;
 
 function badgeStyle(tone: keyof typeof BADGE_TONES) {
@@ -32,15 +41,24 @@ function badgeStyle(tone: keyof typeof BADGE_TONES) {
 }
 
 export default function Settings() {
-  const { user } = useAuth();
+  const { user, signOut } = useAuth();
+  const router = useRouter();
   const [settings, setSettings] = useState<SettingsState>(defaultSettings);
   const [permissionMode, setPermissionMode] = useState<AiSettings["aiPermissionMode"]>("ask");
-  const [mindStatus, setMindStatus] = useState<{
-    mindsAvailable: boolean;
-    persistentMemoryEnabled: boolean;
-    memoriesCount: number;
-    transport: MindTransport | null;
-  } | null>(null);
+  const [appliedPermissionMode, setAppliedPermissionMode] = useState<AiSettings["aiPermissionMode"]>("ask");
+  const [reviewWindowHours, setReviewWindowHours] = useState<ReviewWindowHours>(24);
+  const [appliedReviewWindowHours, setAppliedReviewWindowHours] = useState<ReviewWindowHours>(24);
+  const [rulesDraft, setRulesDraft] = useState("");
+  const [savedRules, setSavedRules] = useState("");
+  const [appliedRules, setAppliedRules] = useState("");
+  const [rulesFileName, setRulesFileName] = useState<string | null>(null);
+  const [rulesStatus, setRulesStatus] = useState<"idle" | "dirty" | "saved" | "applied">("idle");
+  const [rulesLocked, setRulesLocked] = useState(false);
+  const rulesFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [exportingData, setExportingData] = useState(false);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const [sessionsList, setSessionsList] = useState<SessionItem[]>([]);
+  const [sessionsBusy, setSessionsBusy] = useState(false);
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
   const [youtubeStatus, setYoutubeStatus] = useState<YouTubeStatus | null>(null);
@@ -49,12 +67,24 @@ export default function Settings() {
   useEffect(() => {
     const local = loadSettings();
     setSettings(local);
+    setRulesDraft(local.tenets || "");
+    setSavedRules(local.tenets || "");
+    setAppliedRules(local.tenets || "");
+    if (local.tenets) {
+      setRulesStatus("applied");
+      setRulesLocked(true);
+    }
 
     api
       .getAiSettings()
       .then((res) => {
         if (res?.aiPermissionMode) {
           setPermissionMode(res.aiPermissionMode);
+          setAppliedPermissionMode(res.aiPermissionMode);
+        }
+        if (res?.reviewWindowHours) {
+          setReviewWindowHours(res.reviewWindowHours);
+          setAppliedReviewWindowHours(res.reviewWindowHours);
         }
       })
       .catch(() => {});
@@ -66,21 +96,12 @@ export default function Settings() {
           const latest = mems[mems.length - 1];
           if (latest && latest.content) {
             setSettings((prev) => ({ ...prev, tenets: latest.content }));
+            setRulesDraft(latest.content);
+            setSavedRules(latest.content);
+            setAppliedRules(latest.content);
+            setRulesStatus("applied");
+            setRulesLocked(true);
           }
-        }
-      })
-      .catch(() => {});
-
-    api
-      .getMindStatus()
-      .then((status) => {
-        if (status) {
-          setMindStatus({
-            mindsAvailable: Boolean(status.mindsAvailable),
-            persistentMemoryEnabled: Boolean(status.persistentMemoryEnabled),
-            memoriesCount: status.memoriesCount || 0,
-            transport: status.transport ?? null,
-          });
         }
       })
       .catch(() => {});
@@ -94,6 +115,13 @@ export default function Settings() {
           youtubeConnected: status.connected,
           youtubeChannel: status.channelTitle || prev.youtubeChannel,
         }));
+      })
+      .catch(() => {});
+
+    api
+      .listSessions()
+      .then((rows) => {
+        if (Array.isArray(rows)) setSessionsList(rows);
       })
       .catch(() => {});
   }, [user]);
@@ -114,32 +142,55 @@ export default function Settings() {
     setSaved(false);
   }
 
+  async function handleRulesFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const text = await file.text();
+      setRulesDraft(text);
+      setRulesFileName(file.name);
+      setRulesLocked(false);
+      setRulesStatus("dirty");
+      setSaved(false);
+    } catch (err) {
+      console.warn("Failed to read markdown file:", err);
+    }
+  }
+
+  function handleSaveEditingRules() {
+    setSavedRules(rulesDraft);
+    setRulesLocked(true);
+    setRulesStatus("saved");
+    setSaved(false);
+  }
+
+  const hasGeneralChanges =
+    permissionMode !== appliedPermissionMode ||
+    reviewWindowHours !== appliedReviewWindowHours ||
+    savedRules !== appliedRules;
+
   async function handleSave() {
     setSaving(true);
-    saveSettings(settings);
+    const nextSettings: SettingsState = { ...settings, tenets: savedRules };
+    setSettings(nextSettings);
+    saveSettings(nextSettings);
 
     try {
       await Promise.all([
-        api.updateAiSettings(permissionMode),
+        api.updateAiSettings(permissionMode, reviewWindowHours),
         api.addMindMemory({
           category: "tenet",
           key: "standing_rules",
-          content: settings.tenets,
+          content: savedRules,
         }),
       ]);
-      api
-        .getMindStatus()
-        .then((s) => {
-          if (s) {
-            setMindStatus({
-              mindsAvailable: Boolean(s.mindsAvailable),
-              persistentMemoryEnabled: Boolean(s.persistentMemoryEnabled),
-              memoriesCount: s.memoriesCount || 0,
-              transport: s.transport ?? null,
-            });
-          }
-        })
-        .catch(() => {});
+      setAppliedPermissionMode(permissionMode);
+      setAppliedReviewWindowHours(reviewWindowHours);
+      setAppliedRules(savedRules);
+      if (rulesDraft === savedRules) {
+        setRulesStatus("applied");
+      }
     } catch (e) {
       console.warn("Failed to save settings:", e);
     } finally {
@@ -181,25 +232,67 @@ export default function Settings() {
     }
   }
 
+  async function handleExportData() {
+    setExportingData(true);
+    setExportNotice(null);
+    try {
+      const payload = await api.exportUserData();
+      const blob = new Blob([JSON.stringify(payload, null, 2)], {
+        type: "application/json",
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      const stamp = new Date().toISOString().slice(0, 10);
+      a.href = url;
+      a.download = `encore-data-${stamp}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setExportNotice("Export downloaded.");
+    } catch (err) {
+      setExportNotice(
+        err instanceof Error ? err.message : "Could not export data right now.",
+      );
+    } finally {
+      setExportingData(false);
+    }
+  }
+
+  async function handleRevokeSession(session: SessionItem) {
+    setSessionsBusy(true);
+    try {
+      await api.revokeSession(session.id);
+      if (session.current) {
+        signOut();
+        router.push("/signin");
+        return;
+      }
+      setSessionsList((prev) => prev.filter((item) => item.id !== session.id));
+    } catch (err) {
+      console.warn("Failed to revoke session:", err);
+    } finally {
+      setSessionsBusy(false);
+    }
+  }
+
+  async function handleSignOutAllDevices() {
+    setSessionsBusy(true);
+    try {
+      await api.signOutAllDevices();
+    } catch {
+      /* even if the request fails, clear local session */
+    } finally {
+      setSessionsBusy(false);
+      signOut();
+      router.push("/signin");
+    }
+  }
+
   const channelLabel =
     youtubeStatus?.channelTitle ||
     settings.youtubeChannel ||
     "Connected channel";
-
-  const transport = mindStatus?.transport ?? null;
-  const mindLive = Boolean(transport?.reachable);
-  const mindKeyed = Boolean(mindStatus?.mindsAvailable);
-  const mindTone = mindLive ? "ok" : mindKeyed ? "warn" : "idle";
-  const mindHeadline = mindLive
-    ? "Connected"
-    : mindKeyed
-      ? "Connection error"
-      : "Local memory";
-  const mindDetail = mindLive
-    ? "Synced with your AI assistant for persistent editing memory across sessions."
-    : mindKeyed
-      ? transport?.error || "Could not reach the Minds service right now."
-      : "Your editing rules and past video notes are saved locally on this server.";
 
   return (
     <main className="settings">
@@ -300,68 +393,250 @@ export default function Settings() {
 
           <div className="toggle-row">
             <div>
-              <strong>24-hour performance review</strong>
+              <strong>Performance review</strong>
               <p>
-                Uploaded Shorts are reviewed against your YouTube median 24
-                hours after upload before being marked hit, mid, or flop.
+                Choose when Encore grades your Short (hit, mid, or flop) and
+                emails you the stats and feedback.
               </p>
+              <div className="interval">
+                {REVIEW_WINDOWS.map((item) => (
+                  <button
+                    key={item.hours}
+                    type="button"
+                    className={`btn btn--ghost-solid btn--small${reviewWindowHours === item.hours ? " is-on" : ""}`}
+                    onClick={() => {
+                      setReviewWindowHours(item.hours);
+                      setSaved(false);
+                    }}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
             </div>
-            <span style={badgeStyle("ok")}>24 hours</span>
           </div>
         </StaggerItem>
 
         <StaggerItem as="section" className="panel">
           <div className="panel__head">
             <h2 className="panel__title">Editing rules</h2>
-            <span className="panel__meta">Applied to every new video</span>
+            <span className="panel__meta">
+              {rulesStatus === "dirty"
+                ? "Unsaved edits"
+                : rulesStatus === "saved"
+                  ? "Saved — ready to apply"
+                  : rulesStatus === "applied"
+                    ? "Applied to general settings"
+                    : "Applied to every new video"}
+            </span>
           </div>
           <div className="field">
-            <label htmlFor="tenets">Your style &amp; instructions</label>
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: "0.75rem",
+                flexWrap: "wrap",
+                marginBottom: "0.35rem",
+              }}
+            >
+              <label htmlFor="tenets" style={{ margin: 0 }}>
+                Your style &amp; instructions
+                {rulesFileName ? ` (${rulesFileName})` : ""}
+              </label>
+              <div>
+                <input
+                  ref={rulesFileInputRef}
+                  type="file"
+                  accept=".md,.markdown,text/markdown"
+                  style={{ display: "none" }}
+                  onChange={handleRulesFileChange}
+                />
+                <button
+                  type="button"
+                  className="btn btn--ghost-solid btn--small"
+                  style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem" }}
+                  onClick={() => rulesFileInputRef.current?.click()}
+                >
+                  <FileUp size={14} aria-hidden="true" />
+                  Upload .md file
+                </button>
+              </div>
+            </div>
             <textarea
               id="tenets"
-              rows={6}
-              value={settings.tenets}
-              onChange={(e) => update({ tenets: e.target.value })}
-              placeholder="Write any standing instructions for your cuts, captions, pacing, or tone..."
+              rows={7}
+              value={rulesDraft}
+              readOnly={rulesLocked}
+              onFocus={() => {
+                if (rulesLocked) setRulesLocked(false);
+              }}
+              onClick={() => {
+                if (rulesLocked) setRulesLocked(false);
+              }}
+              onChange={(e) => {
+                setRulesDraft(e.target.value);
+                setRulesStatus("dirty");
+                setSaved(false);
+              }}
+              style={
+                rulesLocked
+                  ? {
+                      color: "var(--mute, #94a3b8)",
+                      background: "var(--muted, rgba(148, 163, 184, 0.08))",
+                      borderColor: "var(--line)",
+                      cursor: "text",
+                      transition: "color 0.15s ease, background 0.15s ease",
+                    }
+                  : {
+                      transition: "color 0.15s ease, background 0.15s ease",
+                    }
+              }
+              placeholder="Write or upload a .md file with your standing instructions for cuts, captions, pacing, or tone..."
             />
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "flex-end",
+                gap: "0.75rem",
+                marginTop: "0.65rem",
+              }}
+            >
+              <button
+                type="button"
+                className="btn btn--primary btn--small"
+                disabled={rulesDraft === savedRules && rulesStatus !== "dirty"}
+                onClick={handleSaveEditingRules}
+              >
+                Save rules
+              </button>
+            </div>
           </div>
         </StaggerItem>
 
         <StaggerItem as="section" className="panel">
           <div className="panel__head">
-            <h2 className="panel__title">AI memory</h2>
-            <span className="panel__meta">{mindHeadline}</span>
+            <h2 className="panel__title">History &amp; data</h2>
+            <span className="panel__meta">Your account export</span>
           </div>
           <div className="toggle-row">
             <div>
-              <strong>Saved rules &amp; notes</strong>
+              <strong>Export your data</strong>
               <p>
-                {!mindStatus
-                  ? "Checking saved memory..."
-                  : mindStatus.memoriesCount === 0
-                    ? "Nothing saved yet. Editing rules you save here and lessons from past videos are remembered automatically."
-                    : `${mindStatus.memoriesCount} ${mindStatus.memoriesCount === 1 ? "note" : "notes"} saved for future videos.`}
+                Download a JSON copy of your profile, projects, YouTube analytics
+                history, editing rules, and saved AI notes.
               </p>
+              {exportNotice ? (
+                <p style={{ marginTop: "0.35rem", fontSize: "0.8rem", color: "var(--mute)" }}>
+                  {exportNotice}
+                </p>
+              ) : null}
             </div>
-            <span style={badgeStyle(mindStatus?.memoriesCount ? "ok" : "idle")}>
-              {mindStatus?.memoriesCount ? "Active" : "Empty"}
+            <button
+              type="button"
+              className="btn btn--ghost-solid btn--small"
+              style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem" }}
+              disabled={exportingData}
+              onClick={handleExportData}
+            >
+              <Download size={14} aria-hidden="true" />
+              {exportingData ? "Exporting..." : "Export data"}
+            </button>
+          </div>
+        </StaggerItem>
+
+        <StaggerItem as="section" className="panel">
+          <div className="panel__head">
+            <h2 className="panel__title">Security</h2>
+            <span className="panel__meta">
+              {sessionsList.length} active {sessionsList.length === 1 ? "device" : "devices"}
             </span>
           </div>
-          <div className="toggle-row">
-            <div>
-              <strong>Memory sync</strong>
-              <p>{mindDetail}</p>
+
+          <div>
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: "0.75rem",
+                marginBottom: "0.65rem",
+                flexWrap: "wrap",
+              }}
+            >
+              <div>
+                <strong>Where you&apos;re logged in</strong>
+                <p style={{ fontSize: "0.85rem", color: "var(--mute)", marginTop: "0.15rem" }}>
+                  Review devices signed in to your account and sign out any you don&apos;t recognize.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn btn--danger btn--small"
+                style={{ display: "inline-flex", alignItems: "center", gap: "0.35rem" }}
+                disabled={sessionsBusy}
+                onClick={handleSignOutAllDevices}
+              >
+                <LogOut size={14} aria-hidden="true" />
+                Sign out of all devices
+              </button>
             </div>
-            <span style={badgeStyle(mindTone)}>
-              {mindLive ? "Live" : mindKeyed ? "Error" : "Local"}
-            </span>
+
+            {sessionsList.length === 0 ? (
+              <p className="panel__empty">Loading active sessions...</p>
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: "0.55rem" }}>
+                {sessionsList.map((sess) => (
+                  <div
+                    key={sess.id}
+                    className="toggle-row"
+                    style={{
+                      padding: "0.65rem 0.75rem",
+                      borderRadius: "10px",
+                      border: "1px solid var(--line)",
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", gap: "0.65rem" }}>
+                      <Laptop size={16} aria-hidden="true" style={{ color: "var(--mute)" }} />
+                      <div>
+                        <strong style={{ display: "inline-flex", alignItems: "center", gap: "0.45rem" }}>
+                          {sess.device}
+                          {sess.current ? (
+                            <span style={badgeStyle("ok")}>This device</span>
+                          ) : null}
+                        </strong>
+                        <p style={{ fontSize: "0.8rem", color: "var(--mute)", marginTop: "0.15rem" }}>
+                          IP {sess.ip} · Active {formatWhen(sess.lastActiveAt)}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn--ghost-solid btn--small"
+                      disabled={sessionsBusy}
+                      onClick={() => handleRevokeSession(sess)}
+                    >
+                      Sign out
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </StaggerItem>
       </Stagger>
 
       <div className="settings__save">
         <button type="button" className="btn btn--primary" disabled={saving} onClick={handleSave}>
-          {saving ? "Saving..." : "Save"}
+          {saving
+            ? hasGeneralChanges
+              ? "Applying..."
+              : "Saving..."
+            : hasGeneralChanges
+              ? "Apply"
+              : "Save"}
         </button>
         <AnimatePresence>
           {saved ? (
@@ -372,7 +647,7 @@ export default function Settings() {
               exit={{ opacity: 0, x: -6 }}
               transition={{ duration: DUR.fast, ease: EASE }}
             >
-              Saved
+              Applied
             </motion.span>
           ) : null}
         </AnimatePresence>

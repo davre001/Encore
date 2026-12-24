@@ -20,6 +20,7 @@ from .config import CORS_ORIGINS, capabilities
 from . import storage
 from .db import init_db
 from .services.email import resend_configured, smtp_configured
+from .services import review_mailer
 from .routes import (
     analytics,
     auth,
@@ -40,6 +41,7 @@ from .routes import (
 async def lifespan(_app: FastAPI):
     storage.ensure_dirs()
     init_db()
+    review_mailer.start_background_mailer()
     yield
 
 

@@ -8,6 +8,7 @@ export type User = {
   handle?: string;
   niche?: string;
   bio?: string;
+  onboarded?: boolean;
 };
 
 export type AuthSession = {
@@ -50,9 +51,12 @@ export type AnalysisStatus = {
   done: boolean;
 };
 
+export type ReviewWindowHours = 24 | 48 | 72;
+
 export type AiSettings = {
   userId?: string | null;
   aiPermissionMode: "auto" | "ask";
+  reviewWindowHours?: ReviewWindowHours;
   updatedAt: number;
 };
 
@@ -272,6 +276,15 @@ export type FlopDiagnosis = {
   watchedVideo: boolean;
 };
 
+export type SessionItem = {
+  id: string;
+  device: string;
+  ip: string;
+  createdAt: number;
+  lastActiveAt: number;
+  current: boolean;
+};
+
 export type AnalyticsSummary = {
   posts: number;
   totalViews: number;
@@ -280,6 +293,7 @@ export type AnalyticsSummary = {
   hits: number;
   flops: number;
   mids: number;
+  reviewWindowHours?: ReviewWindowHours;
 };
 
 export type AnalyticsData = {

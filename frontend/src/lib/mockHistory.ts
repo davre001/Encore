@@ -64,6 +64,7 @@ function computeMedian(values: number[]): number {
  * is left sitting as just "posted" without a verdict.
  */
 function concludeVerdict(views: number, median: number): "hit" | "mid" | "flop" {
+  if (views <= 0) return "flop";
   const ref = median > 0 ? median : 4100;
   if (views >= ref * 2) return "hit";
   if (views < ref * 0.4) return "flop";
@@ -91,7 +92,9 @@ export function buildHistory(
   liveMedian?: number,
   nowMs: number = Date.now(),
   analyticsPosts: AnalyticsPostItem[] = [],
+  reviewWindowHours: number = 24,
 ): HistoryItem[] {
+  const reviewWindowMs = reviewWindowHours * 60 * 60 * 1000;
   const postedViews = analyticsPosts.length > 0
     ? analyticsPosts.map((p) => Number(p.views || 0))
     : projects
@@ -130,7 +133,7 @@ export function buildHistory(
       const publishedAt = project.publishedAt ?? project.updatedAt;
       const reviewReadyAt =
         project.reviewReadyAt ??
-        (publishedAt ? publishedAt + REVIEW_WINDOW_MS : null);
+        (publishedAt ? publishedAt + reviewWindowMs : null);
       const under24h =
         project.verdict === "pending" ||
         (reviewReadyAt !== null && nowMs < reviewReadyAt);
@@ -142,7 +145,7 @@ export function buildHistory(
           source: clipLabel,
           category: "posted",
           status: formatReviewCountdown(reviewReadyAt, nowMs),
-          updatedAt: project.updatedAt,
+          updatedAt: publishedAt ?? project.updatedAt,
           median,
           views: project.views ?? 0,
           verdict: "pending",
@@ -167,7 +170,7 @@ export function buildHistory(
         source: clipLabel,
         category: "posted",
         status: concluded,
-        updatedAt: project.updatedAt,
+        updatedAt: publishedAt ?? project.updatedAt,
         median,
         views,
         verdict: concluded,
@@ -200,7 +203,7 @@ export function buildHistory(
     const publishedAt = post.publishedAt ?? nowMs;
     const reviewReadyAt =
       post.reviewReadyAt ??
-      (publishedAt ? publishedAt + REVIEW_WINDOW_MS : null);
+      (publishedAt ? publishedAt + reviewWindowMs : null);
     const under24h =
       post.verdict === "pending" ||
       (reviewReadyAt !== null && nowMs < reviewReadyAt);
