@@ -8,6 +8,7 @@ import type {
   CaptionTrack,
   Clip,
   Decision,
+  ExperienceLevel,
   FlopDiagnosis,
   Message,
   MindMemory,
@@ -79,6 +80,9 @@ async function handleResponse<T>(res: Response): Promise<T> {
   if (!res.ok) {
     const text = await res.text().catch(() => "");
     const detail = apiErrorDetail(text);
+    if (res.status === 401 && typeof window !== "undefined" && storedToken()) {
+      window.dispatchEvent(new CustomEvent("encore:session-expired", { detail }));
+    }
     const error = new Error(`API Error ${res.status} ${res.statusText}${detail ? `: ${detail}` : ""}`);
     Object.assign(error, { status: res.status });
     throw error;
@@ -840,6 +844,8 @@ export async function updateProfile(payload: {
   handle?: string;
   niche?: string;
   bio?: string;
+  experienceLevel?: ExperienceLevel;
+  subscriberCount?: number;
   onboarded?: boolean;
 }): Promise<User> {
   const res = await fetch(`${API}/auth/profile`, {

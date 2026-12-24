@@ -18,6 +18,8 @@ class User(Base):
     handle = Column(String, nullable=True)
     niche = Column(String, nullable=True)
     bio = Column(Text, nullable=True)
+    experience_level = Column(String, nullable=False, default="new")
+    subscriber_count = Column(BigInteger, nullable=False, default=0)
     onboarded = Column(Boolean, nullable=False, default=False)
     auth_provider = Column(String, nullable=False, default="local")
     created_at = Column(BigInteger, nullable=False, default=lambda: int(time.time() * 1000))

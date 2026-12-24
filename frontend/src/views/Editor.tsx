@@ -15,6 +15,7 @@ import { useAuth } from "@/context/AuthContext";
 import EditorProjectDialog from "@/components/editor/EditorProjectDialog";
 import { useEditorBack } from "@/components/editor/useEditorBack";
 import { clearEditorDraft, readEditorDraft, saveEditorDraft, type EditorDraft } from "@/lib/editorDraft";
+import { loadProjects, saveProjects } from "@/lib/mockProjects";
 import EditorActions, {
   type ExportTarget,
 } from "@/components/editor/EditorActions";
@@ -953,7 +954,19 @@ export default function Editor() {
   }
 
   function quitProject() {
-    if (user && projectIdRef.current) clearEditorDraft(user.id, projectIdRef.current);
+    const quittedId = projectIdRef.current;
+    if (user && quittedId) clearEditorDraft(user.id, quittedId);
+    // Quitted unposted projects must not stay in History.
+    if (quittedId && !projectPostUrl && projectStatus === "draft") {
+      projectIdRef.current = null;
+      setProjectId(null);
+      try {
+        saveProjects(loadProjects().filter((project) => project.id !== quittedId));
+      } catch {
+        /* ignore storage quota errors */
+      }
+      void api.deleteProject(quittedId).catch(() => {});
+    }
     goHome();
   }
 

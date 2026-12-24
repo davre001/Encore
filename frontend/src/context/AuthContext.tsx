@@ -73,17 +73,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [passkeyPromptUser, setPasskeyPromptUser] = useState<User | null>(null);
   const [passkeyBusy, setPasskeyBusy] = useState(false);
   const [passkeyError, setPasskeyError] = useState<string | null>(null);
+  const [sessionExpired, setSessionExpired] = useState(false);
   const idleTimerRef = useRef<number | null>(null);
 
   const expireForInactivity = useCallback(() => {
     void api.logoutSession();
-    setUser(null);
     setPasskeyPromptUser(null);
     clearStoredSession();
     if (pathname !== "/signin" && pathname !== "/signup" && pathname !== "/") {
-      router.replace("/signin?reason=inactive");
+      // Keep `user` mounted so RequireAuth doesn't immediately redirect before the
+      // user sees the Session expired popup and clicks "Log in again".
+      setSessionExpired(true);
+    } else {
+      setUser(null);
+      setSessionExpired(false);
     }
-  }, [pathname, router]);
+  }, [pathname]);
+
+  const handleRelogin = useCallback(() => {
+    setSessionExpired(false);
+    setUser(null);
+    clearStoredSession();
+    router.replace("/signin?reason=inactive");
+  }, [router]);
 
   useEffect(() => {
     let stored: User | null = null;
@@ -129,9 +141,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Any 401 on a protected API request clears a stale/expired session immediately.
+  useEffect(() => {
+    const onExpired = () => {
+      expireForInactivity();
+    };
+    window.addEventListener("encore:session-expired", onExpired);
+    return () => window.removeEventListener("encore:session-expired", onExpired);
+  }, [expireForInactivity]);
+
   // Sliding inactivity timer — expires the session after idleTimeoutMs without interaction
   useEffect(() => {
-    if (!user) return;
+    if (!user || sessionExpired) return;
 
     const resetTimer = () => {
       try {
@@ -161,11 +182,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (idleTimerRef.current) window.clearTimeout(idleTimerRef.current);
       events.forEach((ev) => window.removeEventListener(ev, resetTimer));
     };
-  }, [user, idleTimeoutMs, expireForInactivity]);
+  }, [user, sessionExpired, idleTimeoutMs, expireForInactivity]);
 
   const signIn = useCallback((session: AuthSession, remember = true) => {
     clearStoredSession();
     const storage = remember ? localStorage : sessionStorage;
+    setSessionExpired(false);
     setUser(session.user);
     storage.setItem(STORAGE_KEY, JSON.stringify(session.user));
     storage.setItem(TOKEN_KEY, session.accessToken);
@@ -192,6 +214,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signOut = useCallback(() => {
     void api.logoutSession();
+    setSessionExpired(false);
     setUser(null);
     setPasskeyPromptUser(null);
     clearStoredSession();
@@ -228,6 +251,64 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   return (
     <AuthContext.Provider value={value}>
       {children}
+      {sessionExpired ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="session-expired-title"
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 1100,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "1.5rem",
+            background: "rgba(0, 0, 0, 0.65)",
+            backdropFilter: "blur(6px)",
+          }}
+        >
+          <div
+            style={{
+              width: "100%",
+              maxWidth: "24rem",
+              padding: "1.5rem",
+              borderRadius: "16px",
+              background: "var(--popover, #141518)",
+              border: "1px solid var(--border, rgba(255,255,255,0.14))",
+              boxShadow: "0 24px 60px rgba(0, 0, 0, 0.55)",
+              color: "var(--foreground, #fff)",
+              textAlign: "center",
+            }}
+          >
+            <h2
+              id="session-expired-title"
+              style={{ margin: 0, fontSize: "1.15rem", fontWeight: 600 }}
+            >
+              Session expired
+            </h2>
+            <p
+              style={{
+                marginTop: "0.55rem",
+                marginBottom: "1.25rem",
+                fontSize: "0.88rem",
+                lineHeight: 1.5,
+                color: "var(--muted-foreground, #a1a1aa)",
+              }}
+            >
+              Your session has expired. Please log in again to continue using Encore.
+            </p>
+            <button
+              type="button"
+              className="btn btn--primary"
+              style={{ width: "100%", justifyContent: "center" }}
+              onClick={handleRelogin}
+            >
+              Log in again
+            </button>
+          </div>
+        </div>
+      ) : null}
       {passkeyPromptUser && user ? (
         <div
           role="dialog"

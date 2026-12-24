@@ -1,5 +1,7 @@
 export type Decision = "accept" | "reject";
 
+export type ExperienceLevel = "new" | "intermediate" | "expert";
+
 export type User = {
   id: string;
   name: string;
@@ -8,6 +10,8 @@ export type User = {
   handle?: string;
   niche?: string;
   bio?: string;
+  experienceLevel?: ExperienceLevel;
+  subscriberCount?: number;
   onboarded?: boolean;
 };
 
@@ -66,6 +70,7 @@ export type YouTubeStatus = {
   channelId?: string | null;
   channelTitle?: string | null;
   channelUrl?: string | null;
+  subscriberCount?: number | null;
   updatedAt?: number | null;
 };
 

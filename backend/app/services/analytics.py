@@ -54,10 +54,43 @@ def build_pending_check(clip: dict, post_id: str, views: int, age_ms: int) -> di
     }
 
 
-def grade(views: int, median: int = ANALYTICS_MEDIAN) -> str:
+_EXPERIENCE_TIERS: dict[str, tuple[int, float]] = {
+    "new": (50, 0.35),
+    "intermediate": (300, 0.60),
+    "expert": (1000, 1.00),
+}
+
+
+def effective_baseline(
+    channel_median: int = 0,
+    experience_level: str = "new",
+    subscriber_count: int = 0,
+) -> int:
+    """Compute the expected view baseline blending experience tier, subscribers, and channel median."""
+    floor, mult = _EXPERIENCE_TIERS.get(experience_level or "new", _EXPERIENCE_TIERS["new"])
+    profile_baseline = max(floor, int(max(0, int(subscriber_count or 0)) * mult))
+    if channel_median and channel_median > 0:
+        return max(10, int(0.5 * channel_median + 0.5 * profile_baseline))
+    return profile_baseline
+
+
+def grade(
+    views: int,
+    median: int = ANALYTICS_MEDIAN,
+    *,
+    experience_level: str | None = None,
+    subscriber_count: int | None = None,
+) -> str:
     if views <= 0:
         return "flop"
-    ref = median if median > 0 else ANALYTICS_MEDIAN
+    if experience_level is not None or subscriber_count is not None:
+        ref = effective_baseline(
+            median,
+            experience_level or "new",
+            subscriber_count or 0,
+        )
+    else:
+        ref = median if median > 0 else ANALYTICS_MEDIAN
     if views >= ref * 2:
         return "hit"
     if views < ref * 0.4:
@@ -70,16 +103,23 @@ def build_post_check(
     post_id: str,
     views: int,
     median: int | None = None,
+    experience_level: str | None = None,
+    subscriber_count: int | None = None,
 ) -> dict:
     """Assemble a PostCheck dict (camelCase) from a clip + its view count."""
     effective_median = (
         median if (median is not None and median > 0) else ANALYTICS_MEDIAN
     )
-    verdict = grade(views, effective_median)
+    verdict = grade(
+        views,
+        effective_median,
+        experience_level=experience_level,
+        subscriber_count=subscriber_count,
+    )
     note = {
-        "hit": "Outperformed your median. Keep this hook style.",
-        "flop": "Under median. Review what went wrong and try a stronger cut.",
-        "mid": "Close to median. Worth tightening the opening or pacing.",
+        "hit": "Outperformed your target baseline. Keep this hook style.",
+        "flop": "Under your target baseline. Review what went wrong and try a stronger cut.",
+        "mid": "Close to your target baseline. Worth tightening the opening or pacing.",
     }[verdict]
     check = {
         "postId": post_id,

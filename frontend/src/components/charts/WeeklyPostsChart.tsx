@@ -10,6 +10,7 @@ export type AnalyticsRange = "week" | "month" | "6m" | "year";
 type WeeklyPostsChartProps = {
   posts: AnalyticsPostItem[];
   range?: AnalyticsRange;
+  median?: number;
 };
 
 type Bucket = {
@@ -136,7 +137,11 @@ function buildBuckets(posts: AnalyticsPostItem[], range: AnalyticsRange): Bucket
  * YouTube Shorts activity chart over the selected window (week, month, 6 months, or year),
  * aggregated directly from each video's real YouTube publishedAt timestamp.
  */
-export default function WeeklyPostsChart({ posts, range = "week" }: WeeklyPostsChartProps) {
+export default function WeeklyPostsChart({
+  posts,
+  range = "week",
+  median,
+}: WeeklyPostsChartProps) {
   const reduced = useReducedMotionSafe();
   const buckets = buildBuckets(posts, range);
   const totalPosts = buckets.reduce((sum, b) => sum + b.count, 0);
@@ -165,7 +170,7 @@ export default function WeeklyPostsChart({ posts, range = "week" }: WeeklyPostsC
   const plotW = W - PAD.left - PAD.right;
   const plotH = H - PAD.top - PAD.bottom;
   const baseY = PAD.top + plotH;
-  const top = niceMax(Math.max(...buckets.map((b) => b.views), 0));
+  const top = niceMax(Math.max(...buckets.map((b) => b.views), median ?? 0));
 
   const band = plotW / buckets.length;
   const barW = Math.min(band * 0.54, 42);
@@ -254,6 +259,26 @@ export default function WeeklyPostsChart({ posts, range = "week" }: WeeklyPostsC
           {bar.label}
         </text>
       ))}
+
+      {typeof median === "number" && median > 0 ? (
+        <>
+          <line
+            x1={PAD.left}
+            x2={W - PAD.right}
+            y1={baseY - (median / top) * plotH}
+            y2={baseY - (median / top) * plotH}
+            className="chart__median"
+          />
+          <text
+            x={W - PAD.right}
+            y={baseY - (median / top) * plotH - 7}
+            className="chart__tick"
+            textAnchor="end"
+          >
+            median {short(median)}
+          </text>
+        </>
+      ) : null}
 
       <g className="chart__pill">
         <rect x={PAD.left + 4} y={6} width={178} height={42} rx={10} />

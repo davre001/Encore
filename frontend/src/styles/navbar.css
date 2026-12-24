@@ -34,8 +34,19 @@
   background: var(--primary);
 }
 
+.side__host {
+  grid-area: side;
+}
+
 .side__brand {
-  padding: 0.35rem 0.6rem;
+  padding: 0.35rem 0.5rem;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.side__brand.is-collapsed {
+  justify-content: center;
+  padding: 0.35rem 0;
 }
 
 .side__nav {
@@ -232,58 +243,14 @@
   transform: rotate(-90deg);
 }
 
-/* Below 900px the sidebar becomes a fixed bottom bar of icons. */
-@media (max-width: 900px) {
-  .side {
-    position: fixed;
-    inset: auto 0 0 0;
-    z-index: 30;
-    height: auto;
-    flex-direction: row;
-    align-items: center;
-    justify-content: space-around;
-    gap: 0.25rem;
-    padding: 0.5rem 0.6rem;
-    border-right: 0;
-    border-top: 1px solid var(--line);
-    background: color-mix(in srgb, var(--bg-2) 94%, transparent);
-    backdrop-filter: blur(14px);
-  }
-
-  .side__brand,
-  .side__divider,
-  .side__who,
-  .side__chevron {
-    display: none;
-  }
-
-  .side__nav {
-    flex-direction: row;
-    gap: 0.15rem;
-    flex: 1;
-    justify-content: space-around;
-  }
-
-  .side__link {
-    flex-direction: column;
-    gap: 0.2rem;
-    padding: 0.45rem 0.6rem;
-    font-size: 0.68rem;
-  }
-
-  .side__account {
-    margin-top: 0;
-  }
-
-  .side__user {
-    padding: 0.4rem;
-  }
-
-  /* Anchored to the account button on the right of the bar; grows leftward and
-     upward so it never runs off-screen. */
-  .side__menu {
-    left: auto;
-    right: 0;
-    bottom: calc(100% + 0.6rem);
-  }
+.side__link.is-collapsed {
+  justify-content: center;
+  padding-inline: 0;
 }
+
+.side__user.is-collapsed {
+  justify-content: center;
+  padding: 0.5rem 0;
+}
+
+/* Mobile navigation is now handled by MobileSidebar (top bar + drawer). */

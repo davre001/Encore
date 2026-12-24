@@ -17,6 +17,7 @@ from ..config import (
 )
 from ..dependencies import get_user_id
 from ..models.schemas import YouTubeConnectResponse, YouTubeStatus
+from ..services import youtube as youtube_service
 
 router = APIRouter()
 
@@ -43,6 +44,7 @@ def _status(user_id: Optional[str]) -> YouTubeStatus:
         channel_url=(
             f"https://www.youtube.com/channel/{channel_id}" if channel_id else None
         ),
+        subscriber_count=connection.get("subscriberCount") if connection else None,
         updated_at=connection.get("updatedAt") if connection else None,
     )
 
@@ -51,6 +53,19 @@ def _status(user_id: Optional[str]) -> YouTubeStatus:
 async def youtube_status(
     user_id: str = Depends(get_user_id),
 ) -> YouTubeStatus:
+    connection = storage.get_youtube_connection(user_id)
+    if connection and connection.get("refreshToken") and connection.get("subscriberCount") is None:
+        stats = youtube_service.channel_stats(user_id)
+        if stats:
+            storage.save_youtube_connection(
+                user_id,
+                {
+                    **connection,
+                    "channelId": stats.get("channelId") or connection.get("channelId"),
+                    "channelTitle": stats.get("channelTitle") or connection.get("channelTitle"),
+                    "subscriberCount": stats.get("subscriberCount", 0),
+                },
+            )
     return _status(user_id)
 
 
@@ -117,10 +132,11 @@ async def youtube_callback(
         access_token = tokens.get("access_token")
         channel_id = None
         channel_title = None
+        subscriber_count = None
         if access_token:
             channel_res = await client.get(
                 "https://www.googleapis.com/youtube/v3/channels",
-                params={"part": "snippet", "mine": "true"},
+                params={"part": "snippet,statistics", "mine": "true"},
                 headers={"Authorization": f"Bearer {access_token}"},
             )
             if channel_res.status_code < 400:
@@ -129,16 +145,22 @@ async def youtube_callback(
                     channel = items[0]
                     channel_id = channel.get("id")
                     channel_title = channel.get("snippet", {}).get("title")
+                    raw_subs = (channel.get("statistics") or {}).get("subscriberCount")
+                    if raw_subs is not None:
+                        try:
+                            subscriber_count = int(raw_subs)
+                        except (TypeError, ValueError):
+                            subscriber_count = None
 
-    storage.save_youtube_connection(
-        user_id,
-        {
-            "refreshToken": refresh_token,
-            "channelId": channel_id,
-            "channelTitle": channel_title or "Connected channel",
-            "scope": tokens.get("scope", " ".join(SCOPES)),
-        },
-    )
+    conn_payload = {
+        "refreshToken": refresh_token,
+        "channelId": channel_id,
+        "channelTitle": channel_title or "Connected channel",
+        "scope": tokens.get("scope", " ".join(SCOPES)),
+    }
+    if subscriber_count is not None:
+        conn_payload["subscriberCount"] = subscriber_count
+    storage.save_youtube_connection(user_id, conn_payload)
     return RedirectResponse(f"{FRONTEND_ORIGIN}/settings?youtube=connected")
 
 

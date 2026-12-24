@@ -290,3 +290,30 @@ def batch_stats(video_ids: list[str], user_id: Optional[str] = None) -> dict[str
             }
     return results
 
+
+def channel_stats(user_id: Optional[str] = None) -> dict:
+    """Fetch the connected YouTube channel's title, id, and subscriber count."""
+    refresh_token = _refresh_token_for_user(user_id)
+    if not refresh_token:
+        return {}
+    try:
+        response = (
+            _service(refresh_token, user_id)
+            .channels()
+            .list(part="snippet,statistics", mine=True)
+            .execute()
+        )
+        items = response.get("items") or []
+        if not items:
+            return {}
+        channel = items[0]
+        stat = channel.get("statistics") or {}
+        snippet = channel.get("snippet") or {}
+        return {
+            "channelId": channel.get("id"),
+            "channelTitle": snippet.get("title") or None,
+            "subscriberCount": int(stat.get("subscriberCount") or 0),
+        }
+    except (HttpError, RuntimeError, ValueError, KeyError, OSError):
+        return {}
+

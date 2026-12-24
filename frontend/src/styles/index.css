@@ -205,7 +205,7 @@
 .shell {
   min-height: 100vh;
   display: grid;
-  grid-template-columns: 248px minmax(0, 1fr);
+  grid-template-columns: auto minmax(0, 1fr);
   grid-template-areas: "side body";
 }
 
@@ -219,15 +219,11 @@
   min-width: 0;
 }
 
-@media (max-width: 900px) {
+@media (max-width: 767px) {
   .shell {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-areas: "body" "side";
-  }
-
-  /* Clears the fixed bottom bar. */
-  .shell:not(.shell--bare) .shell__body {
-    padding-bottom: 4.5rem;
+    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-areas: "side" "body";
   }
 }
 

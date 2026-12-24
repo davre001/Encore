@@ -154,7 +154,14 @@ def check_and_send_due_reviews(target_user_id: Optional[str] = None) -> int:
                     likes = int(yt["likes"]) if yt else 0
                     comments = int(yt["comments"]) if yt else 0
                     title = (yt.get("title") if yt else None) or row.title or "Your Short"
-                    verdict = analytics_service.grade(views, median=median_views)
+                    exp_level = user.experience_level if getattr(user, "experience_level", None) in ("new", "intermediate", "expert") else "new"
+                    sub_count = int(getattr(user, "subscriber_count", 0) or 0)
+                    verdict = analytics_service.grade(
+                        views,
+                        median=median_views,
+                        experience_level=exp_level,
+                        subscriber_count=sub_count,
+                    )
 
                     reasons: list[str] = []
                     suggestions: list[str] = []

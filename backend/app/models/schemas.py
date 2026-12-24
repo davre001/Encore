@@ -261,6 +261,7 @@ class YouTubeStatus(CamelModel):
     channel_id: Optional[str] = None
     channel_title: Optional[str] = None
     channel_url: Optional[str] = None
+    subscriber_count: Optional[int] = None
     updated_at: Optional[int] = None
 
 
@@ -287,6 +288,9 @@ class GoogleAuthRequest(CamelModel):
     sub: Optional[str] = None
 
 
+ExperienceLevel = Literal["new", "intermediate", "expert"]
+
+
 class UserResponse(CamelModel):
     id: str
     email: str
@@ -295,6 +299,8 @@ class UserResponse(CamelModel):
     handle: Optional[str] = None
     niche: Optional[str] = None
     bio: Optional[str] = None
+    experience_level: ExperienceLevel = "new"
+    subscriber_count: int = 0
     onboarded: bool = False
     auth_provider: str = "local"
     created_at: int
@@ -305,6 +311,8 @@ class UserProfileUpdate(CamelModel):
     handle: Optional[str] = None
     niche: Optional[str] = None
     bio: Optional[str] = None
+    experience_level: Optional[ExperienceLevel] = None
+    subscriber_count: Optional[int] = None
     onboarded: Optional[bool] = None
 
 

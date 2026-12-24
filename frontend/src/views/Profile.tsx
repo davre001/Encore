@@ -5,9 +5,16 @@ import { useRouter } from "next/navigation";
 import { AnimatePresence, motion } from "motion/react";
 import { useAuth } from "@/context/AuthContext";
 import * as api from "@/api/client";
+import type { ExperienceLevel } from "@/types";
 import Reveal from "@/components/motion/Reveal";
 import { Stagger, StaggerItem } from "@/components/motion/Stagger";
 import { DUR, EASE } from "@/lib/motion";
+
+const EXPERIENCE_OPTIONS: { id: ExperienceLevel; label: string }[] = [
+  { id: "new", label: "New" },
+  { id: "intermediate", label: "Intermediate" },
+  { id: "expert", label: "Expert" },
+];
 
 export default function Profile() {
   const router = useRouter();
@@ -17,6 +24,8 @@ export default function Profile() {
   const [handle, setHandle] = useState("");
   const [niche, setNiche] = useState("");
   const [bio, setBio] = useState("");
+  const [experienceLevel, setExperienceLevel] = useState<ExperienceLevel>("new");
+  const [subscriberCount, setSubscriberCount] = useState("0");
   const [saved, setSaved] = useState(false);
 
   useEffect(() => {
@@ -26,6 +35,8 @@ export default function Profile() {
     setHandle(user.handle ?? "");
     setNiche(user.niche ?? "");
     setBio(user.bio ?? "");
+    setExperienceLevel(user.experienceLevel ?? "new");
+    setSubscriberCount(String(user.subscriberCount ?? 0));
   }, [user]);
 
   if (!user) return null;
@@ -39,12 +50,15 @@ export default function Profile() {
     const nextHandle = handle.trim();
     const nextNiche = niche.trim();
     const nextBio = bio.trim();
+    const nextSubs = Math.max(0, Number.parseInt(subscriberCount.trim() || "0", 10) || 0);
     updateUser({
       name: nextName,
       email: email.trim() || current.email,
       handle: nextHandle,
       niche: nextNiche,
       bio: nextBio,
+      experienceLevel,
+      subscriberCount: nextSubs,
       onboarded: true,
     });
     void api
@@ -53,6 +67,8 @@ export default function Profile() {
         handle: nextHandle,
         niche: nextNiche,
         bio: nextBio,
+        experienceLevel,
+        subscriberCount: nextSubs,
         onboarded: true,
       })
       .catch(() => null);
@@ -148,6 +164,40 @@ export default function Profile() {
                   setSaved(false);
                 }}
               />
+            </StaggerItem>
+            <StaggerItem className="field">
+              <label htmlFor="subscribers">YouTube subscribers</label>
+              <input
+                id="subscribers"
+                type="number"
+                min={0}
+                inputMode="numeric"
+                value={subscriberCount}
+                onChange={(e) => {
+                  setSubscriberCount(e.target.value);
+                  setSaved(false);
+                }}
+              />
+            </StaggerItem>
+            <StaggerItem className="field field--full">
+              <label>Experience level</label>
+              <div className="hist__filters" role="radiogroup" aria-label="Experience level">
+                {EXPERIENCE_OPTIONS.map((option) => (
+                  <button
+                    key={option.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={experienceLevel === option.id}
+                    className={experienceLevel === option.id ? "chip is-on" : "chip"}
+                    onClick={() => {
+                      setExperienceLevel(option.id);
+                      setSaved(false);
+                    }}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
             </StaggerItem>
             <StaggerItem className="field field--full">
               <label htmlFor="bio">Bio</label>

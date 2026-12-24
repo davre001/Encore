@@ -14,6 +14,12 @@ import {
   Settings,
   User,
 } from "lucide-react";
+import {
+  Sidebar,
+  SidebarBody,
+  SidebarLink,
+  useSidebar,
+} from "@/components/ui/sidebar";
 import { DUR, EASE, springSoft } from "@/lib/motion";
 import { useAuth } from "@/context/AuthContext";
 
@@ -27,10 +33,11 @@ const links = [
 
 const tail = [{ href: "/settings", label: "Settings", Icon: Settings }];
 
-export default function Navbar() {
+function NavbarContent() {
   const pathname = usePathname();
   const router = useRouter();
   const { user, signOut } = useAuth();
+  const { open, setOpen } = useSidebar();
   const [menuOpen, setMenuOpen] = useState(false);
   const accountRef = useRef<HTMLDivElement>(null);
 
@@ -53,24 +60,32 @@ export default function Navbar() {
     };
   }, [menuOpen]);
 
-  // Collapse the menu whenever the route changes under it.
+  // Collapse menus whenever the route changes under them.
   useEffect(() => {
     setMenuOpen(false);
-  }, [pathname]);
+    setOpen(false);
+  }, [pathname, setOpen]);
 
   function handleSignOut() {
     setMenuOpen(false);
+    setOpen(false);
     signOut();
     router.push("/");
   }
 
-  function item({ href, label, Icon }: (typeof links)[number]) {
+  function renderItem({ href, label, Icon }: (typeof links)[number]) {
     const active = pathname === href;
     return (
-      <Link
+      <SidebarLink
         key={href}
-        href={href}
-        className={active ? "side__link is-active" : "side__link"}
+        link={{
+          href,
+          label,
+          icon: <Icon className="side__icon" aria-hidden="true" />,
+        }}
+        className={`side__link${active ? " is-active" : ""}${!open ? " is-collapsed" : ""}`}
+        aria-current={active ? "page" : undefined}
+        onClick={() => setOpen(false)}
       >
         {active ? (
           <motion.span
@@ -79,24 +94,58 @@ export default function Navbar() {
             transition={springSoft}
           />
         ) : null}
-        <Icon className="side__icon" aria-hidden="true" />
-        <span className="side__label">{label}</span>
-      </Link>
+      </SidebarLink>
     );
   }
 
-  return (
-    <aside className="side">
-      <Link className="nav__mark side__brand" href="/home">
-        <span className="nav__glyph" aria-hidden="true" />
-        Encore
-      </Link>
+  const brand = (
+    <Link
+      className="nav__mark"
+      href="/home"
+      onClick={() => setOpen(false)}
+    >
+      <span className="nav__glyph" aria-hidden="true" />
+      <span>Encore</span>
+    </Link>
+  );
 
-      <nav className="side__nav">
-        {links.map(item)}
-        <span className="side__divider" aria-hidden="true" />
-        {tail.map(item)}
-      </nav>
+  return (
+    <SidebarBody
+      className="justify-between gap-6"
+      mobileHeader={brand}
+      onMouseLeave={(e) => {
+        // Keep the sidebar open while the account popover is open so its items remain clickable.
+        if (menuOpen) {
+          e.preventDefault();
+          setOpen(true);
+        }
+      }}
+    >
+      <div className="flex flex-1 flex-col gap-6 overflow-y-auto overflow-x-hidden">
+        <Link
+          className={`nav__mark side__brand${!open ? " is-collapsed" : ""}`}
+          href="/home"
+          onClick={() => setOpen(false)}
+        >
+          <span className="nav__glyph flex-shrink-0" aria-hidden="true" />
+          <motion.span
+            initial={false}
+            animate={{
+              display: open ? "inline-block" : "none",
+              opacity: open ? 1 : 0,
+            }}
+            transition={{ duration: 0.16, ease: "easeOut" }}
+          >
+            Encore
+          </motion.span>
+        </Link>
+
+        <nav className="side__nav" aria-label="Primary navigation">
+          {links.map(renderItem)}
+          <span className="side__divider" aria-hidden="true" />
+          {tail.map(renderItem)}
+        </nav>
+      </div>
 
       <div className="side__account" ref={accountRef}>
         <AnimatePresence>
@@ -114,7 +163,10 @@ export default function Navbar() {
                 href="/profile"
                 role="menuitem"
                 className="side__menu-item"
-                onClick={() => setMenuOpen(false)}
+                onClick={() => {
+                  setMenuOpen(false);
+                  setOpen(false);
+                }}
               >
                 <User aria-hidden="true" />
                 View profile
@@ -134,21 +186,44 @@ export default function Navbar() {
 
         <button
           type="button"
-          className={menuOpen ? "side__user is-open" : "side__user"}
+          className={`side__user${menuOpen ? " is-open" : ""}${!open ? " is-collapsed" : ""}`}
           aria-haspopup="menu"
           aria-expanded={menuOpen}
-          onClick={() => setMenuOpen((open) => !open)}
+          title={!open ? user?.name ?? "Creator" : undefined}
+          onClick={() => setMenuOpen((prev) => !prev)}
         >
           <span className="side__avatar" aria-hidden="true">
             {user?.picture ? <img src={user.picture} alt="" /> : initial}
           </span>
-          <span className="side__who">
+          <motion.span
+            className="side__who"
+            initial={false}
+            animate={{
+              display: open ? "grid" : "none",
+              opacity: open ? 1 : 0,
+            }}
+            transition={{ duration: 0.16, ease: "easeOut" }}
+          >
             <strong>{user?.name ?? "Creator"}</strong>
             <span>{user?.niche ?? "Creator"}</span>
-          </span>
-          <ChevronRight className="side__chevron" aria-hidden="true" />
+          </motion.span>
+          {open ? (
+            <ChevronRight className="side__chevron" aria-hidden="true" />
+          ) : null}
         </button>
       </div>
-    </aside>
+    </SidebarBody>
+  );
+}
+
+export default function Navbar() {
+  const [open, setOpen] = useState(false);
+
+  return (
+    <div className="side__host">
+      <Sidebar open={open} setOpen={setOpen}>
+        <NavbarContent />
+      </Sidebar>
+    </div>
   );
 }

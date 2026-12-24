@@ -19,7 +19,7 @@ from ..models.schemas import (
     FlopDiagnosisResponse,
     PlaybookRow,
 )
-from ..models.user import PostAnalytics, PlaybookRule, Project
+from ..models.user import PostAnalytics, PlaybookRule, Project, User
 from ..db import SessionLocal
 from ..services import analytics as analytics_service, gemini, playbook, youtube
 
@@ -103,6 +103,21 @@ def get_analytics(
                 int(live_yt[p.post_id]["views"]) if (p.post_id and p.post_id in live_yt) else int(p.views or 0)
                 for p in project_posts
             ]
+        experience_level = "new"
+        subscriber_count = 0
+        if user_id:
+            db_user = db.query(User).filter(User.id == user_id).first()
+            if db_user:
+                if db_user.experience_level in ("new", "intermediate", "expert"):
+                    experience_level = db_user.experience_level
+                subscriber_count = int(db_user.subscriber_count or 0)
+                if subscriber_count == 0:
+                    yt_conn = storage.get_youtube_connection(user_id)
+                    yt_subs = yt_conn.get("subscriberCount") if yt_conn else None
+                    if yt_subs is not None and int(yt_subs) > 0:
+                        subscriber_count = int(yt_subs)
+                        db_user.subscriber_count = subscriber_count
+
         user_median = int(statistics.median(live_views)) if live_views else 0
 
         dirty = False
@@ -121,6 +136,8 @@ def get_analytics(
                     row.post_id or row.id,
                     new_views,
                     median=user_median,
+                    experience_level=experience_level,
+                    subscriber_count=subscriber_count,
                 )
                 verdict_for_row = check["verdict"]
                 if row.views != new_views or row.verdict != verdict_for_row:
@@ -190,7 +207,12 @@ def get_analytics(
                     proj.views = new_views
                     dirty = True
             else:
-                concluded = analytics_service.grade(new_views, median=user_median)
+                concluded = analytics_service.grade(
+                    new_views,
+                    median=user_median,
+                    experience_level=experience_level,
+                    subscriber_count=subscriber_count,
+                )
                 if proj.status != "checked" or proj.verdict != concluded or proj.views != new_views:
                     proj.status = "checked"
                     proj.verdict = concluded
@@ -221,7 +243,7 @@ def get_analytics(
             verdict = (
                 "pending"
                 if is_too_early
-                else (p.verdict if p.verdict in ["hit", "mid", "flop"] else analytics_service.grade(views, median=user_median))
+                else (p.verdict if p.verdict in ["hit", "mid", "flop"] else analytics_service.grade(views, median=user_median, experience_level=experience_level, subscriber_count=subscriber_count))
             )
             review_ready_at = (
                 int(published_at) + review_window_ms
@@ -259,7 +281,7 @@ def get_analytics(
             verdict = (
                 "pending"
                 if is_too_early
-                else (proj.verdict if proj.verdict in ["hit", "mid", "flop"] else analytics_service.grade(views, median=user_median))
+                else (proj.verdict if proj.verdict in ["hit", "mid", "flop"] else analytics_service.grade(views, median=user_median, experience_level=experience_level, subscriber_count=subscriber_count))
             )
             review_ready_at = (
                 int(published_at) + review_window_ms

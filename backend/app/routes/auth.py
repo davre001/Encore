@@ -119,6 +119,8 @@ def _auth_response(
         handle=user.handle,
         niche=user.niche,
         bio=user.bio,
+        experience_level=(user.experience_level if user.experience_level in ("new", "intermediate", "expert") else "new"),
+        subscriber_count=int(user.subscriber_count or 0),
         onboarded=bool(user.onboarded),
         auth_provider=user.auth_provider,
         created_at=user.created_at,
@@ -274,6 +276,8 @@ def get_session_status(
             handle=user.handle,
             niche=user.niche,
             bio=user.bio,
+            experience_level=(user.experience_level if user.experience_level in ("new", "intermediate", "expert") else "new"),
+            subscriber_count=int(user.subscriber_count or 0),
             onboarded=bool(user.onboarded),
             auth_provider=user.auth_provider,
             created_at=user.created_at,
@@ -302,10 +306,20 @@ def update_profile(
         user.niche = body.niche.strip()
     if body.bio is not None:
         user.bio = body.bio.strip()
+    if body.experience_level is not None:
+        user.experience_level = body.experience_level
+    if body.subscriber_count is not None:
+        user.subscriber_count = max(0, int(body.subscriber_count))
     if body.onboarded is not None:
         user.onboarded = bool(body.onboarded)
     db.commit()
     db.refresh(user)
+    try:
+        from . import analytics as analytics_routes
+        for key in [k for k in analytics_routes._ANALYTICS_CACHE if k.startswith(f"{user_id}:")]:
+            analytics_routes._ANALYTICS_CACHE.pop(key, None)
+    except Exception:
+        pass
     return UserResponse(
         id=user.id,
         email=user.email,
@@ -314,6 +328,8 @@ def update_profile(
         handle=user.handle,
         niche=user.niche,
         bio=user.bio,
+        experience_level=(user.experience_level if user.experience_level in ("new", "intermediate", "expert") else "new"),
+        subscriber_count=int(user.subscriber_count or 0),
         onboarded=bool(user.onboarded),
         auth_provider=user.auth_provider,
         created_at=user.created_at,

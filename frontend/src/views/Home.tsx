@@ -5,14 +5,14 @@ import Link from "next/link";
 import { Check, ChevronDown, ChevronUp, CircleAlert, Clock, Film, Minus, TrendingUp } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { loadAnalytics } from "@/lib/analyticsCache";
-import ViewsBars from "@/components/charts/ViewsBars";
+import WeeklyPostsChart from "@/components/charts/WeeklyPostsChart";
 import VerdictDonut from "@/components/charts/VerdictDonut";
 import Reveal from "@/components/motion/Reveal";
 import CountUp from "@/components/motion/CountUp";
 import { Stagger, StaggerItem } from "@/components/motion/Stagger";
 import * as api from "@/api/client";
 import type { AnalyticsData } from "@/types";
-import { formatWhen, type Project } from "@/lib/mockProjects";
+import { formatWhen, loadProjects, saveProjects, type Project } from "@/lib/mockProjects";
 
 function isHolidaySeason(date: Date): boolean {
   return date.getMonth() === 11 && date.getDate() >= 20;
@@ -66,13 +66,14 @@ export default function Home() {
   });
 
   useEffect(() => {
-    setProjects([]);
+    const cached = loadProjects();
+    if (cached.length > 0) setProjects(cached);
     const tick = window.setInterval(() => setNow(new Date()), 60_000);
 
     api
       .listProjects()
       .then((backendProjects) => {
-        if (!backendProjects || backendProjects.length === 0) return;
+        if (!Array.isArray(backendProjects)) return;
         const mapped: Project[] = backendProjects.map((bp) => ({
           id: bp.id,
           name: bp.name,
@@ -86,6 +87,11 @@ export default function Home() {
           url: bp.postUrl ?? undefined,
         }));
         setProjects(mapped);
+        try {
+          saveProjects(mapped);
+        } catch {
+          /* ignore storage quota errors */
+        }
       })
       .catch(() => {});
 
@@ -225,13 +231,7 @@ export default function Home() {
             </Link>
           </div>
           <div className="well">
-            <ViewsBars
-              posts={weeklyPosts}
-              median={summary.median}
-              maxBars={7}
-              emptyTitle="No Shorts posted this week"
-              emptyHint="Publish a Short from the editor to track this week's YouTube views."
-            />
+            <WeeklyPostsChart posts={posts} range="week" median={summary.median} />
           </div>
         </section>
 
