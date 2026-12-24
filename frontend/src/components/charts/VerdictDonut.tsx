@@ -10,8 +10,8 @@ type VerdictDonutProps = {
   flops: number;
 };
 
-const R = 54;
-const SIZE = 140;
+const R = 82;
+const SIZE = 220;
 
 /**
  * Hit / mid / flop split as a donut.

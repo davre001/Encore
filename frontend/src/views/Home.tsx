@@ -5,7 +5,7 @@ import Link from "next/link";
 import { Check, ChevronDown, ChevronUp, CircleAlert, Clock, Film, Minus, TrendingUp } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { loadAnalytics } from "@/lib/analyticsCache";
-import WeeklyPostsChart from "@/components/charts/WeeklyPostsChart";
+import AnalyticsBarChart from "@/components/charts/AnalyticsBarChart";
 import VerdictDonut from "@/components/charts/VerdictDonut";
 import Reveal from "@/components/motion/Reveal";
 import CountUp from "@/components/motion/CountUp";
@@ -213,29 +213,27 @@ export default function Home() {
       </Stagger>
 
       <div className="dash__row dash__row--wide">
-        <section className="panel">
-          <div className="panel__head">
-            <div className="panel__heading">
-              <div className="panel__titlerow">
-                <h2 className="panel__title">Views this week</h2>
-                <span className="trend trend--up">
-                  <TrendingUp aria-hidden="true" /> {aboveShare}%
-                </span>
-              </div>
-              <p className="panel__sub">
-                YouTube views from the last 7 days, against your median.
-              </p>
+        <AnalyticsBarChart
+          posts={posts}
+          range="week"
+          title="Views this week"
+          description="YouTube views from the last 7 days, against your median."
+          median={summary.median}
+          height={270}
+          className="h-full"
+          headerAction={
+            <div className="flex items-center gap-3">
+              <span className="trend trend--up">
+                <TrendingUp aria-hidden="true" /> {aboveShare}%
+              </span>
+              <Link href="/analytics" className="panel__meta">
+                Full analytics
+              </Link>
             </div>
-            <Link href="/analytics" className="panel__meta">
-              Full analytics
-            </Link>
-          </div>
-          <div className="well">
-            <WeeklyPostsChart posts={posts} range="week" median={summary.median} />
-          </div>
-        </section>
+          }
+        />
 
-        <section className="panel">
+        <section className="panel dash__verdict-panel">
           <div className="panel__head">
             <div className="panel__heading">
               <div className="panel__titlerow">
@@ -253,7 +251,7 @@ export default function Home() {
               View all
             </Link>
           </div>
-          <div className="well">
+          <div className="well dash__verdict-well">
             <VerdictDonut
               hits={summary.hits}
               mids={summary.mids}

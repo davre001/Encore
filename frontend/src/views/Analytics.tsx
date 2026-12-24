@@ -1,12 +1,11 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import ViewsBars from "@/components/charts/ViewsBars";
-import WeeklyPostsChart, { type AnalyticsRange } from "@/components/charts/WeeklyPostsChart";
-import CountUp from "@/components/motion/CountUp";
+import type { AnalyticsRange } from "@/components/charts/WeeklyPostsChart";
+import AnalyticsBarChart from "@/components/charts/AnalyticsBarChart";
+import AnalyticsLineChart from "@/components/charts/AnalyticsLineChart";
+import ViewsVsMedianChart from "@/components/charts/ViewsVsMedianChart";
 import Reveal from "@/components/motion/Reveal";
-import { Stagger, StaggerItem } from "@/components/motion/Stagger";
-import { hoverLift } from "@/lib/motion";
 import { useAuth } from "@/context/AuthContext";
 import { loadAnalytics } from "@/lib/analyticsCache";
 import type { AnalyticsData } from "@/types";
@@ -114,84 +113,18 @@ export default function Analytics() {
         </div>
       </Reveal>
 
-      <Stagger as="section" className="kpi-row" stagger={0.08}>
-        <StaggerItem as="article" className="kpi" whileHover={hoverLift}>
-          <div className="kpi__label">Posts</div>
-          <div className="kpi__value">
-            <CountUp value={summary.posts} />
-          </div>
-          <div className="kpi__hint">{activeRange.label}</div>
-        </StaggerItem>
-        <StaggerItem as="article" className="kpi" whileHover={hoverLift}>
-          <div className="kpi__label">Total views</div>
-          <div className="kpi__value">
-            <CountUp value={summary.totalViews} />
-          </div>
-          <div className="kpi__hint">Live YouTube views</div>
-        </StaggerItem>
-        <StaggerItem as="article" className="kpi" whileHover={hoverLift}>
-          <div className="kpi__label">Your median</div>
-          <div className="kpi__value">
-            <CountUp value={summary.median} />
-          </div>
-          <div className="kpi__hint">Median views per Short</div>
-        </StaggerItem>
-        <StaggerItem as="article" className="kpi" whileHover={hoverLift}>
-          <div className="kpi__label">Hit rate</div>
-          <div className="kpi__value">
-            <CountUp value={Math.round(summary.hitRate * 100)} suffix="%" />
-          </div>
-          <div className="kpi__hint">
-            {summary.hits} hits · {summary.mids} mid · {summary.flops} flops
-          </div>
-        </StaggerItem>
-      </Stagger>
+      <AnalyticsLineChart posts={data.posts} range={range} />
 
-      <div className="analytics__grid">
-        <section className="panel">
-          <div className="panel__head">
-            <h2 className="panel__title">Views vs your median</h2>
-            <span className="panel__meta">
-              Median {summary.median.toLocaleString()} views
-            </span>
-          </div>
-          <div className="well">
-            <ViewsBars
-              posts={filteredPosts}
-              median={summary.median}
-              maxBars={12}
-              emptyTitle={`No Shorts posted in ${activeRange.label.toLowerCase()}`}
-              emptyHint="Switch to a wider range above or publish a Short from the editor."
-            />
-          </div>
-          <div className="verdict-row">
-            <div className="verdict">
-              <span>Hits</span>
-              <strong>{summary.hits}</strong>
-            </div>
-            <div className="verdict">
-              <span>Mid</span>
-              <strong>{summary.mids}</strong>
-            </div>
-            <div className="verdict">
-              <span>Flops</span>
-              <strong>{summary.flops}</strong>
-            </div>
-          </div>
-        </section>
+      <AnalyticsBarChart posts={data.posts} range={range} />
 
-        <section className="panel">
-          <div className="panel__head">
-            <h2 className="panel__title">{activeRange.title}</h2>
-            <span className="panel__meta">
-              {filteredPosts.length} {filteredPosts.length === 1 ? "upload" : "uploads"}
-            </span>
-          </div>
-          <div className="well">
-            <WeeklyPostsChart posts={filteredPosts} range={range} />
-          </div>
-        </section>
-      </div>
+      <ViewsVsMedianChart
+        posts={filteredPosts}
+        median={summary.median}
+        rangeLabel={activeRange.label}
+        hits={summary.hits}
+        mids={summary.mids}
+        flops={summary.flops}
+      />
     </main>
   );
 }

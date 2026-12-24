@@ -62,7 +62,22 @@
 }
 
 .dash__row--wide {
-  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
+  align-items: stretch;
+}
+
+.dash__verdict-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.dash__verdict-well {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 1.25rem 1.15rem;
 }
 
 /* ---- KPI cells ---- */
@@ -364,15 +379,20 @@
 
 .donut {
   display: flex;
+  flex-direction: column;
   align-items: center;
+  justify-content: space-between;
   gap: 1.25rem;
-  padding: 0.35rem 0.25rem;
+  flex: 1;
+  width: 100%;
+  padding: 0;
 }
 
 .donut__ring {
   position: relative;
-  width: 8.5rem;
+  width: min(14.5rem, 100%);
   flex-shrink: 0;
+  margin: auto 0;
 }
 
 .donut__ring svg {
@@ -384,7 +404,7 @@
 .donut__track,
 .donut__arc {
   fill: none;
-  stroke-width: 14;
+  stroke-width: 22;
 }
 
 .donut__track {
@@ -419,24 +439,26 @@
 .donut__center strong {
   display: block;
   font-family: var(--font-display);
-  font-size: 1.6rem;
+  font-size: 2.35rem;
+  line-height: 1.05;
   letter-spacing: -0.03em;
 }
 
 .donut__center span {
   color: var(--mute);
-  font-size: 0.72rem;
+  font-size: 0.78rem;
   letter-spacing: 0.06em;
   text-transform: uppercase;
 }
 
 .donut__legend {
   list-style: none;
+  width: 100%;
   margin: 0;
-  padding: 0;
+  padding: 0.9rem 0 0;
+  border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
   display: grid;
-  gap: 0.6rem;
-  flex: 1;
+  gap: 0.65rem;
   min-width: 0;
 }
 
@@ -585,7 +607,7 @@
   }
 
   .donut__ring {
-    width: 7.5rem;
+    width: min(12.5rem, 100%);
     margin: 0 auto;
   }
 }
