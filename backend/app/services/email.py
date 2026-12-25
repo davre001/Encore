@@ -368,3 +368,69 @@ def send_new_device_login_email(
     </html>
     """
     return _send_email(to_email, subject, text_body, html_body)
+
+
+def send_email_login_code(to_email: str, code: str) -> bool:
+    """Send a 6-digit passwordless sign-in verification code via email."""
+    subject = f"{code} is your Encore sign-in code"
+    text_body = (
+        f"Hello,\n\n"
+        f"Use the 6-digit verification code below to sign in to Encore:\n\n"
+        f"{code}\n\n"
+        f"This code will expire in 15 minutes. If you didn't request this, you can safely ignore this email.\n\n"
+        f"— The Encore Team"
+    )
+    html_body = f"""
+    <!DOCTYPE html>
+    <html>
+      <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #0c0d0e; color: #f4f4f5; padding: 24px;">
+        <div style="max-width: 480px; margin: 0 auto; background: #18191b; border: 1px solid #27272a; border-radius: 16px; padding: 32px;">
+          <h2 style="margin-top: 0; color: #ffffff;">Your sign-in code</h2>
+          <p style="color: #a1a1aa; font-size: 14px;">Enter this 6-digit verification code to continue to Encore:</p>
+          <div style="background: #27272a; border-radius: 12px; padding: 16px; text-align: center; margin: 24px 0;">
+            <span style="font-size: 32px; font-weight: 700; letter-spacing: 6px; color: #f97316;">{code}</span>
+          </div>
+          <p style="color: #71717a; font-size: 13px;">This code will expire in 15 minutes. If you didn't request it, you can safely ignore this email.</p>
+        </div>
+      </body>
+    </html>
+    """
+    return _send_email(to_email, subject, text_body, html_body)
+
+
+def send_magic_login_link_email(to_email: str, login_url: str) -> bool:
+    """Send a secure, single-use magic sign-in link via email."""
+    subject = "Your secure sign-in link for Encore"
+    text_body = (
+        f"Hello,\n\n"
+        f"Click the secure link below to sign in to Encore:\n\n"
+        f"{login_url}\n\n"
+        f"This single-use link expires in 15 minutes. If you didn't request it, you can safely ignore this email.\n\n"
+        f"— The Encore Team"
+    )
+    html_body = f"""
+    <!DOCTYPE html>
+    <html>
+      <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #0c0d0e; color: #f4f4f5; padding: 24px;">
+        <div style="max-width: 480px; margin: 0 auto; background: #18191b; border: 1px solid #27272a; border-radius: 16px; padding: 32px;">
+          <h2 style="margin-top: 0; color: #ffffff;">Sign in to Encore</h2>
+          <p style="color: #a1a1aa; font-size: 14px; line-height: 1.5;">
+            Click the button below to securely sign in to your Encore account.
+          </p>
+          <p style="margin: 26px 0; text-align: center;">
+            <a href="{login_url}" style="display:inline-block;padding:12px 24px;border-radius:10px;background:#f97316;color:#ffffff;text-decoration:none;font-weight:600;font-size:15px;">
+              Sign in to Encore
+            </a>
+          </p>
+          <p style="color: #a1a1aa; font-size: 12px; word-break: break-all;">
+            Or copy and paste this link into your browser:<br />
+            <a href="{login_url}" style="color: #fb923c;">{login_url}</a>
+          </p>
+          <p style="color: #71717a; font-size: 13px; margin-top: 20px;">
+            This single-use link expires in 15 minutes. If you didn't request it, you can safely ignore this email.
+          </p>
+        </div>
+      </body>
+    </html>
+    """
+    return _send_email(to_email, subject, text_body, html_body)

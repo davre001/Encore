@@ -1,118 +1,29 @@
 "use client";
 
 import { GrainGradient } from "@paper-design/shaders-react";
-import {
-  AlertCircle,
-  ArrowLeft,
-  CheckCircle2,
-  Eye,
-  EyeOff,
-  KeyRound,
-  XCircle,
-} from "lucide-react";
+import { AlertCircle, ArrowLeft, CheckCircle2, KeyRound, Loader2, Mail, X } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, type ChangeEvent, type FormEvent, type ReactNode } from "react";
 import {
   exchangeGitHubCode,
-  forgotPassword,
-  resetPassword,
-  signInWithCredentials,
-  signUp,
+  requestEmailCode,
   startGitHubAuth,
+  verifyEmailCode,
 } from "@/api/client";
 import { useAuth } from "@/context/AuthContext";
 import { useGoogleSignIn } from "@/hooks/useGoogleSignIn";
 import { signInWithPasskey, supportsPasskeys } from "@/lib/passkey";
 
-const REMEMBERED_CREDENTIALS_KEY = "encore.rememberedCredentials";
-
-type RememberedCredentials = {
-  email: string;
-  password: string;
-};
-
 export interface AuthSectionOneProps {
   mode?: "signin" | "signup";
-}
-
-function readRememberedCredentials(): RememberedCredentials | null {
-  try {
-    const stored = localStorage.getItem(REMEMBERED_CREDENTIALS_KEY);
-    if (!stored) return null;
-    const parsed = JSON.parse(stored) as Partial<RememberedCredentials>;
-    if (typeof parsed.email !== "string" || typeof parsed.password !== "string") {
-      localStorage.removeItem(REMEMBERED_CREDENTIALS_KEY);
-      return null;
-    }
-    return { email: parsed.email, password: parsed.password };
-  } catch {
-    localStorage.removeItem(REMEMBERED_CREDENTIALS_KEY);
-    return null;
-  }
-}
-
-function rememberCredentials(credentials: RememberedCredentials) {
-  localStorage.setItem(REMEMBERED_CREDENTIALS_KEY, JSON.stringify(credentials));
-}
-
-function forgetRememberedCredentials() {
-  localStorage.removeItem(REMEMBERED_CREDENTIALS_KEY);
-}
-
-function nameFromEmail(email: string) {
-  const local = email.split("@")[0] ?? "";
-  return (
-    local
-      .split(/[._-]+/)
-      .filter(Boolean)
-      .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-      .join(" ") || "Creator"
-  );
 }
 
 function extractErrorMessage(err: unknown, fallback: string) {
   const msg = err instanceof Error ? err.message : fallback;
   const match = msg.match(/"detail":"([^"]+)"/);
   if (match?.[1]) return match[1];
-  if (msg.includes("409")) {
-    return "An account already exists with this email address. Please sign in instead.";
-  }
-  if (msg.includes("401")) {
-    return "Invalid email or password.";
-  }
   return msg;
-}
-
-function computeStrength(password: string) {
-  const checks = {
-    length: password.length >= 8,
-    upper: /[A-Z]/.test(password),
-    lower: /[a-z]/.test(password),
-    number: /[0-9]/.test(password),
-    symbol: /[!@#$%^&*()_+\-=\[\]{}|;:,.<>?/~`]/.test(password),
-  };
-  const passed = Object.values(checks).filter(Boolean).length;
-  const label = !password
-    ? ""
-    : passed <= 2
-      ? "Weak"
-      : passed <= 3
-        ? "Fair"
-        : passed <= 4
-          ? "Good"
-          : "Strong";
-  const color =
-    passed <= 2
-      ? "bg-red-500"
-      : passed <= 3
-        ? "bg-amber-500"
-        : passed <= 4
-          ? "bg-blue-500"
-          : "bg-emerald-500";
-  const valid =
-    checks.length && checks.upper && checks.lower && checks.number && checks.symbol;
-  return { checks, passed, label, color, valid };
 }
 
 export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps) {
@@ -122,26 +33,16 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
 
   const [mounted, setMounted] = useState(false);
   const [passkeySupported, setPasskeySupported] = useState(false);
-  const [showPassword, setShowPassword] = useState(false);
-  const [showNewPassword, setShowNewPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [successMessage, setSuccessMessage] = useState<string | null>(null);
-  const [authStep, setAuthStep] = useState<"normal" | "forgot_email" | "forgot_code">("normal");
-
-  const [firstName, setFirstName] = useState("");
-  const [lastName, setLastName] = useState("");
   const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [rememberMe, setRememberMe] = useState(false);
 
-  const [forgotData, setForgotData] = useState({
-    email: "",
-    confirmEmail: "",
-    code: "",
-    newPassword: "",
-    confirmNewPassword: "",
-  });
+  const [otpModalOpen, setOtpModalOpen] = useState(false);
+  const [otpCode, setOtpCode] = useState("");
+  const [otpError, setOtpError] = useState<string | null>(null);
+  const [verifyingOtp, setVerifyingOtp] = useState(false);
+  const [resendingOtp, setResendingOtp] = useState(false);
+  const [resentNotice, setResentNotice] = useState<string | null>(null);
 
   useEffect(() => {
     setMounted(true);
@@ -155,6 +56,7 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
     if (params.get("github_error")) {
       setError("GitHub sign-in could not be completed. Please try again.");
     }
+
     const ghCode = params.get("github_code");
     if (ghCode) {
       setLoading(true);
@@ -173,19 +75,17 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
   }, [router, signIn]);
 
   useEffect(() => {
-    if (mode !== "signin") return;
-    const remembered = readRememberedCredentials();
-    if (!remembered) return;
-    setEmail(remembered.email);
-    setPassword(remembered.password);
-    setRememberMe(true);
-  }, [mode]);
-
-  const strength = useMemo(() => computeStrength(password), [password]);
-  const newPassStrength = useMemo(
-    () => computeStrength(forgotData.newPassword),
-    [forgotData.newPassword],
-  );
+    if (!otpModalOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setOtpModalOpen(false);
+        setOtpError(null);
+        setResentNotice(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [otpModalOpen]);
 
   const handleGitHubSignIn = async () => {
     setError(null);
@@ -213,146 +113,75 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
     }
   };
 
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault();
+  const handleRequestOtp = async (e?: FormEvent, isResend = false) => {
+    if (e) e.preventDefault();
     setError(null);
-    setSuccessMessage(null);
+    setOtpError(null);
+    setResentNotice(null);
 
     const normalizedEmail = email.trim().toLowerCase();
-    if (!normalizedEmail) {
-      setError("Please enter your email address.");
+    if (!normalizedEmail || !normalizedEmail.includes("@")) {
+      setError("Please enter a valid email address.");
       return;
     }
 
-    if (mode === "signup" && !strength.valid) {
-      setError(
-        "Please meet all password strength requirements including at least one special symbol.",
-      );
-      return;
+    if (isResend) {
+      setResendingOtp(true);
+    } else {
+      setLoading(true);
     }
 
-    setLoading(true);
     try {
-      if (mode === "signup") {
-        const fullName = `${firstName.trim()} ${lastName.trim()}`.trim() || nameFromEmail(normalizedEmail);
-        const session = await signUp({
-          email: normalizedEmail,
-          password,
-          name: fullName,
-        });
-        signIn(session, true);
-        router.push("/onboarding");
-      } else {
-        const session = await signInWithCredentials({
-          email: normalizedEmail,
-          password,
-        });
-        if (rememberMe) {
-          rememberCredentials({ email: normalizedEmail, password });
-        } else {
-          forgetRememberedCredentials();
-        }
-        signIn(session, rememberMe);
-        router.push(session.user.onboarded ? "/home" : "/onboarding");
+      await requestEmailCode(normalizedEmail);
+      setOtpCode("");
+      setOtpModalOpen(true);
+      if (isResend) {
+        setResentNotice("A fresh verification code has been sent.");
       }
     } catch (err: unknown) {
-      setError(extractErrorMessage(err, "Authentication failed."));
+      const message = extractErrorMessage(err, "Could not send verification code.");
+      if (isResend) {
+        setOtpError(message);
+      } else {
+        setError(message);
+      }
     } finally {
       setLoading(false);
+      setResendingOtp(false);
     }
   };
 
-  const handleForgotEmailSubmit = async (e: FormEvent) => {
+  const handleVerifyOtp = async (e: FormEvent) => {
     e.preventDefault();
-    setError(null);
-    setSuccessMessage(null);
+    setOtpError(null);
+    setResentNotice(null);
 
-    const targetEmail = forgotData.email.trim().toLowerCase();
-    const confirmEmail = forgotData.confirmEmail.trim().toLowerCase();
-    if (!targetEmail || !confirmEmail) {
-      setError("Please fill in both email fields.");
-      return;
-    }
-    if (targetEmail !== confirmEmail) {
-      setError(
-        "The email addresses you entered do not match. Please verify and confirm your email address.",
-      );
+    const normalizedEmail = email.trim().toLowerCase();
+    const trimmedCode = otpCode.trim();
+    if (!/^\d{6}$/.test(trimmedCode)) {
+      setOtpError("Please enter the 6-digit verification code sent to your email.");
       return;
     }
 
-    setLoading(true);
+    setVerifyingOtp(true);
     try {
-      const res = await forgotPassword({ email: targetEmail, confirmEmail });
-      setSuccessMessage(
-        res.message || `A 6-digit verification code has been sent to ${targetEmail}.`,
-      );
-      setAuthStep("forgot_code");
+      const session = await verifyEmailCode(normalizedEmail, trimmedCode);
+      signIn(session, true);
+      router.push(session.user.onboarded ? "/home" : "/onboarding");
     } catch (err: unknown) {
-      setError(extractErrorMessage(err, "Failed to send verification code."));
+      setOtpError(extractErrorMessage(err, "Invalid or expired verification code."));
     } finally {
-      setLoading(false);
+      setVerifyingOtp(false);
     }
   };
 
-  const handleResetPasswordSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setSuccessMessage(null);
-
-    const targetEmail = forgotData.email.trim().toLowerCase();
-    const code = forgotData.code.trim();
-    if (!code || code.length !== 6 || !/^\d+$/.test(code)) {
-      setError("Please enter the valid 6-digit verification code sent to your email.");
-      return;
-    }
-    if (!newPassStrength.valid) {
-      setError(
-        "Please meet all password strength requirements including at least one special symbol.",
-      );
-      return;
-    }
-    if (forgotData.newPassword !== forgotData.confirmNewPassword) {
-      setError("New passwords do not match. Please verify and try again.");
-      return;
-    }
-
-    setLoading(true);
-    try {
-      const res = await resetPassword({
-        email: targetEmail,
-        code,
-        newPassword: forgotData.newPassword,
-      });
-      setSuccessMessage(
-        res.message || "Password reset successful! Please sign in with your new password.",
-      );
-      setEmail(forgotData.email.trim());
-      setPassword("");
-      setAuthStep("normal");
-    } catch (err: unknown) {
-      setError(extractErrorMessage(err, "Failed to reset password."));
-    } finally {
-      setLoading(false);
-    }
+  const closeOtpModal = () => {
+    setOtpModalOpen(false);
+    setOtpError(null);
+    setResentNotice(null);
   };
 
-  const heading =
-    authStep === "forgot_email"
-      ? "Reset password"
-      : authStep === "forgot_code"
-        ? "Enter reset code"
-        : mode === "signup"
-          ? "Create an account"
-          : "Welcome back";
-
-  const subheading =
-    authStep === "forgot_email"
-      ? "Confirm your email to receive a 6-digit code"
-      : authStep === "forgot_code"
-        ? "Verify your code and choose a new password"
-        : mode === "signup"
-          ? "Cut long takes into Shorts that land"
-          : "Sign in to your Encore studio";
+  const heading = mode === "signup" ? "Create an account" : "Welcome back";
 
   return (
     <section className="min-h-screen bg-[#050505] p-3 text-white antialiased [font-synthesis:none]">
@@ -367,15 +196,6 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
                 <ArrowLeft className="size-4" aria-hidden="true" />
                 <span>Back</span>
               </Link>
-              <p>
-                {mode === "signup" ? "Already on Encore? " : "Don't have an account? "}
-                <Link
-                  href={mode === "signup" ? "/signin" : "/signup"}
-                  className="font-medium text-white underline underline-offset-4 hover:text-white/85"
-                >
-                  {mode === "signup" ? "Sign in" : "Sign up"}
-                </Link>
-              </p>
             </div>
 
             <div>
@@ -383,7 +203,7 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
                 {heading}
               </h1>
               <p className="mt-3 text-base leading-snug text-white/55 sm:text-lg lg:text-xl">
-                {subheading}
+                Cut long takes into Shorts that land
               </p>
             </div>
 
@@ -397,264 +217,74 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
               </div>
             ) : null}
 
-            {successMessage ? (
-              <div
-                role="status"
-                className="mt-6 flex items-start gap-2.5 rounded-[10px] border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-200"
+            <div className="mt-8 grid gap-3 sm:grid-cols-2">
+              <SocialButton
+                icon={<GoogleIcon />}
+                label="Continue with Google"
+                onClick={signInWithGoogle}
+                disabled={loading}
+              />
+              <SocialButton
+                icon={<GitHubIcon />}
+                label="Continue with GitHub"
+                onClick={handleGitHubSignIn}
+                disabled={loading}
+              />
+            </div>
+
+            {passkeySupported ? (
+              <button
+                type="button"
+                disabled={loading}
+                onClick={handlePasskeySignIn}
+                className="mt-3 flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-[10px] border border-white/20 bg-white/5 px-4 text-sm font-medium text-white transition-colors hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-emerald-400" aria-hidden="true" />
-                <span>{successMessage}</span>
-              </div>
+                <KeyRound className="size-4 shrink-0" aria-hidden="true" />
+                <span>Sign in with Passkey</span>
+              </button>
             ) : null}
 
-            {authStep === "normal" ? (
-              <>
-                <div className="mt-8 grid gap-3 sm:grid-cols-2">
-                  <SocialButton
-                    icon={<GoogleIcon />}
-                    label={mode === "signup" ? "Sign up with Google" : "Sign in with Google"}
-                    onClick={signInWithGoogle}
-                    disabled={loading}
-                  />
-                  <SocialButton
-                    icon={<GitHubIcon />}
-                    label={mode === "signup" ? "Sign up with GitHub" : "Sign in with GitHub"}
-                    onClick={handleGitHubSignIn}
-                    disabled={loading}
-                  />
-                </div>
+            <div className="my-7 text-center text-base font-medium text-white/50">or</div>
 
-                {mode === "signin" && passkeySupported ? (
-                  <button
-                    type="button"
-                    disabled={loading}
-                    onClick={handlePasskeySignIn}
-                    className="mt-3 flex h-11 w-full items-center justify-center gap-2 rounded-[10px] border border-white/20 bg-white/5 px-4 text-sm font-medium text-white transition-colors hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    <KeyRound className="size-4 shrink-0" aria-hidden="true" />
-                    <span>Sign in with Passkey</span>
-                  </button>
-                ) : null}
+            <form className="space-y-3" onSubmit={(e) => void handleRequestOtp(e, false)}>
+              <FieldBox
+                label="Email"
+                hideLabel
+                type="email"
+                value={email}
+                onChange={(e) => {
+                  setError(null);
+                  setEmail(e.target.value);
+                }}
+                placeholder="Enter your email"
+                autoComplete="email"
+                required
+              />
 
-                <div className="my-7 text-center text-base font-medium text-white/50">or</div>
+              <button
+                type="submit"
+                disabled={loading}
+                className="mt-4 flex h-12 w-full cursor-pointer items-center justify-center rounded-[10px] border border-white/40 bg-white text-lg font-medium text-black transition-colors hover:bg-white/85 disabled:cursor-not-allowed disabled:opacity-70"
+              >
+                {loading ? (
+                  <>
+                    <Loader2 className="size-5 animate-spin" aria-hidden="true" />
+                    <span className="sr-only">Loading</span>
+                  </>
+                ) : (
+                  "Continue with email"
+                )}
+              </button>
 
-                <form className="space-y-4" onSubmit={handleSubmit}>
-                  {mode === "signup" ? (
-                    <div className="grid gap-4 sm:grid-cols-2">
-                      <FieldBox
-                        label="First Name"
-                        value={firstName}
-                        onChange={(e) => {
-                          setError(null);
-                          setFirstName(e.target.value);
-                        }}
-                        placeholder="Jane"
-                        autoComplete="given-name"
-                      />
-                      <FieldBox
-                        label="Last Name"
-                        value={lastName}
-                        onChange={(e) => {
-                          setError(null);
-                          setLastName(e.target.value);
-                        }}
-                        placeholder="Doe"
-                        autoComplete="family-name"
-                      />
-                    </div>
-                  ) : null}
-
-                  <FieldBox
-                    label="Email"
-                    type="email"
-                    value={email}
-                    onChange={(e) => {
-                      setError(null);
-                      setEmail(e.target.value);
-                    }}
-                    placeholder="you@example.com"
-                    autoComplete="email"
-                    required
-                  />
-
-                  <FieldBox
-                    label="Password"
-                    type={showPassword ? "text" : "password"}
-                    value={password}
-                    onChange={(e) => {
-                      setError(null);
-                      setPassword(e.target.value);
-                    }}
-                    placeholder="••••••••"
-                    autoComplete={mode === "signup" ? "new-password" : "current-password"}
-                    required
-                    trailing={
-                      <button
-                        type="button"
-                        onClick={() => setShowPassword((prev) => !prev)}
-                        aria-label={showPassword ? "Hide password" : "Show password"}
-                        className="text-white/50 transition-colors hover:text-white"
-                      >
-                        {showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-                      </button>
-                    }
-                  />
-
-                  {mode === "signup" && password ? (
-                    <PasswordStrengthMeter strength={strength} />
-                  ) : null}
-
-                  {mode === "signin" ? (
-                    <div className="flex items-center justify-between gap-4 pt-1 text-sm text-white/55">
-                      <CheckboxLine
-                        checked={rememberMe}
-                        onChange={(e) => setRememberMe(e.target.checked)}
-                      >
-                        Remember me
-                      </CheckboxLine>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setError(null);
-                          setSuccessMessage(null);
-                          setForgotData((prev) => ({
-                            ...prev,
-                            email: email.trim(),
-                            confirmEmail: email.trim(),
-                          }));
-                          setAuthStep("forgot_email");
-                        }}
-                        className="text-white/70 underline underline-offset-4 transition-colors hover:text-white"
-                      >
-                        Forgot password?
-                      </button>
-                    </div>
-                  ) : null}
-
-                  <button
-                    type="submit"
-                    disabled={loading}
-                    className="mt-6 flex h-12 w-full cursor-pointer items-center justify-center rounded-[10px] border border-white/40 bg-white text-lg font-medium text-black transition-colors hover:bg-white/85 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    {loading
-                      ? "Please wait…"
-                      : mode === "signup"
-                        ? "Create account"
-                        : "Sign in"}
-                  </button>
-                </form>
-              </>
-            ) : authStep === "forgot_email" ? (
-              <form className="mt-8 space-y-4" onSubmit={handleForgotEmailSubmit}>
-                <FieldBox
-                  label="Email"
-                  type="email"
-                  value={forgotData.email}
-                  onChange={(e) => {
-                    setError(null);
-                    setForgotData((prev) => ({ ...prev, email: e.target.value }));
-                  }}
-                  placeholder="you@example.com"
-                  required
-                />
-                <FieldBox
-                  label="Confirm"
-                  type="email"
-                  value={forgotData.confirmEmail}
-                  onChange={(e) => {
-                    setError(null);
-                    setForgotData((prev) => ({ ...prev, confirmEmail: e.target.value }));
-                  }}
-                  placeholder="Repeat email"
-                  required
-                />
-                <button
-                  type="submit"
-                  disabled={loading}
-                  className="mt-4 flex h-12 w-full cursor-pointer items-center justify-center rounded-[10px] border border-white/40 bg-white text-lg font-medium text-black transition-colors hover:bg-white/85 disabled:cursor-not-allowed disabled:opacity-50"
+              {mode === "signin" ? (
+                <Link
+                  href="/signup"
+                  className="flex h-12 w-full items-center justify-center rounded-[10px] border border-white/20 bg-white/5 text-base font-medium text-white transition-colors hover:bg-white/10"
                 >
-                  {loading ? "Sending code…" : "Send verification code"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setError(null);
-                    setSuccessMessage(null);
-                    setAuthStep("normal");
-                  }}
-                  className="w-full py-2 text-sm text-white/60 transition-colors hover:text-white"
-                >
-                  Back to sign in
-                </button>
-              </form>
-            ) : (
-              <form className="mt-8 space-y-4" onSubmit={handleResetPasswordSubmit}>
-                <FieldBox
-                  label="6-digit code"
-                  type="text"
-                  value={forgotData.code}
-                  onChange={(e) => {
-                    setError(null);
-                    setForgotData((prev) => ({ ...prev, code: e.target.value }));
-                  }}
-                  placeholder="123456"
-                  required
-                />
-                <FieldBox
-                  label="New password"
-                  type={showNewPassword ? "text" : "password"}
-                  value={forgotData.newPassword}
-                  onChange={(e) => {
-                    setError(null);
-                    setForgotData((prev) => ({ ...prev, newPassword: e.target.value }));
-                  }}
-                  placeholder="••••••••"
-                  required
-                  trailing={
-                    <button
-                      type="button"
-                      onClick={() => setShowNewPassword((prev) => !prev)}
-                      aria-label={showNewPassword ? "Hide password" : "Show password"}
-                      className="text-white/50 transition-colors hover:text-white"
-                    >
-                      {showNewPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-                    </button>
-                  }
-                />
-                {forgotData.newPassword ? (
-                  <PasswordStrengthMeter strength={newPassStrength} />
-                ) : null}
-                <FieldBox
-                  label="Confirm"
-                  type={showNewPassword ? "text" : "password"}
-                  value={forgotData.confirmNewPassword}
-                  onChange={(e) => {
-                    setError(null);
-                    setForgotData((prev) => ({ ...prev, confirmNewPassword: e.target.value }));
-                  }}
-                  placeholder="Repeat password"
-                  required
-                />
-                <button
-                  type="submit"
-                  disabled={loading}
-                  className="mt-4 flex h-12 w-full cursor-pointer items-center justify-center rounded-[10px] border border-white/40 bg-white text-lg font-medium text-black transition-colors hover:bg-white/85 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  {loading ? "Resetting…" : "Reset password"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setError(null);
-                    setSuccessMessage(null);
-                    setAuthStep("normal");
-                  }}
-                  className="w-full py-2 text-sm text-white/60 transition-colors hover:text-white"
-                >
-                  Back to sign in
-                </button>
-              </form>
-            )}
+                  Sign up
+                </Link>
+              ) : null}
+            </form>
           </div>
         </div>
 
@@ -683,17 +313,125 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
               <br />
               Ship hits
             </h2>
-
-            <Link
-              href="/"
-              className="mb-0 inline-flex h-12 w-fit max-w-full items-center gap-3 rounded-[10px] border border-white/25 px-5 text-base font-medium text-white/85 backdrop-blur-sm transition-colors hover:border-white/45 hover:text-white xl:mb-16 xl:px-6 xl:text-lg"
-            >
-              <span className="size-2.5 shrink-0 rounded-full bg-white" aria-hidden="true" />
-              <span className="truncate whitespace-nowrap">Every long take hides a hit</span>
-            </Link>
           </div>
         </div>
       </div>
+
+      {otpModalOpen ? (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          onClick={closeOtpModal}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="check-email-title"
+            className="w-full max-w-md rounded-2xl border border-white/15 bg-[#0e0f12] p-6 text-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-4">
+              <span className="inline-flex size-11 shrink-0 items-center justify-center rounded-xl border border-white/15 bg-white/10 text-white">
+                <Mail className="size-5" aria-hidden="true" />
+              </span>
+              <button
+                type="button"
+                onClick={closeOtpModal}
+                aria-label="Close"
+                className="inline-flex size-8 cursor-pointer items-center justify-center rounded-lg text-white/50 transition-colors hover:bg-white/10 hover:text-white"
+              >
+                <X className="size-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <h2 id="check-email-title" className="mt-4 text-xl font-semibold tracking-[-0.02em]">
+              Check your email
+            </h2>
+            <p className="mt-2 text-sm leading-relaxed text-white/65">
+              We sent a 6-digit verification code to{" "}
+              <span className="font-medium text-white">{email.trim().toLowerCase()}</span>. Enter
+              it below to continue — it expires in 15 minutes.
+            </p>
+
+            <form className="mt-5 space-y-4" onSubmit={handleVerifyOtp}>
+              <FieldBox
+                label="OTP code"
+                type="text"
+                inputMode="numeric"
+                maxLength={6}
+                autoComplete="one-time-code"
+                autoFocus
+                value={otpCode}
+                onChange={(e) => {
+                  setOtpError(null);
+                  setOtpCode(e.target.value.replace(/\D/g, "").slice(0, 6));
+                }}
+                placeholder="123456"
+                required
+              />
+
+              {otpError ? (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-200"
+                >
+                  <AlertCircle className="mt-0.5 size-4 shrink-0 text-red-400" aria-hidden="true" />
+                  <span>{otpError}</span>
+                </div>
+              ) : null}
+
+              {resentNotice ? (
+                <div
+                  role="status"
+                  className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200"
+                >
+                  <CheckCircle2 className="size-4 shrink-0 text-emerald-400" aria-hidden="true" />
+                  <span>{resentNotice}</span>
+                </div>
+              ) : null}
+
+              <div className="space-y-1.5 text-xs leading-relaxed text-white/60">
+                <p>
+                  Not seeing the email in your inbox?{" "}
+                  <button
+                    type="button"
+                    disabled={resendingOtp || verifyingOtp}
+                    onClick={() => void handleRequestOtp(undefined, true)}
+                    className="cursor-pointer font-medium text-[#FC7819] underline underline-offset-2 transition-opacity hover:opacity-80 disabled:opacity-50"
+                  >
+                    {resendingOtp ? "Sending…" : "Try sending again."}
+                  </button>
+                </p>
+                <p>
+                  Wrong email?{" "}
+                  <button
+                    type="button"
+                    disabled={verifyingOtp}
+                    onClick={closeOtpModal}
+                    className="cursor-pointer font-medium text-[#FC7819] underline underline-offset-2 transition-opacity hover:opacity-80 disabled:opacity-50"
+                  >
+                    Change email address
+                  </button>
+                </p>
+              </div>
+
+              <button
+                type="submit"
+                disabled={verifyingOtp}
+                className="flex h-11 w-full cursor-pointer items-center justify-center rounded-[10px] border border-white/40 bg-white text-base font-medium text-black transition-colors hover:bg-white/85 disabled:cursor-not-allowed disabled:opacity-70"
+              >
+                {verifyingOtp ? (
+                  <>
+                    <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                    <span className="sr-only">Verifying</span>
+                  </>
+                ) : (
+                  "Verify"
+                )}
+              </button>
+            </form>
+          </div>
+        </div>
+      ) : null}
     </section>
   );
 }
@@ -724,22 +462,28 @@ function SocialButton({
 
 function FieldBox({
   label,
+  hideLabel = false,
   value,
   onChange,
   type = "text",
   placeholder,
   autoComplete,
+  inputMode,
+  maxLength,
+  autoFocus,
   required,
-  trailing,
 }: {
   label: string;
+  hideLabel?: boolean;
   value: string;
   onChange: (event: ChangeEvent<HTMLInputElement>) => void;
   type?: string;
   placeholder?: string;
   autoComplete?: string;
+  inputMode?: "text" | "numeric" | "email";
+  maxLength?: number;
+  autoFocus?: boolean;
   required?: boolean;
-  trailing?: ReactNode;
 }) {
   return (
     <label className="flex h-14 items-center justify-between gap-3 rounded-[10px] border border-white/15 bg-white/5 px-5 text-base leading-none transition-colors focus-within:border-white/40">
@@ -749,96 +493,15 @@ function FieldBox({
         onChange={onChange}
         placeholder={placeholder}
         autoComplete={autoComplete}
+        inputMode={inputMode}
+        maxLength={maxLength}
+        autoFocus={autoFocus}
         required={required}
         aria-label={label}
         className="min-w-0 flex-1 bg-transparent text-white outline-none placeholder:text-white/30"
       />
-      {trailing ? <span className="shrink-0">{trailing}</span> : null}
-      <span className="shrink-0 text-sm text-white/60">{label}</span>
+      {!hideLabel ? <span className="shrink-0 text-sm text-white/60">{label}</span> : null}
     </label>
-  );
-}
-
-function CheckboxLine({
-  checked,
-  onChange,
-  children,
-}: {
-  checked: boolean;
-  onChange: (event: ChangeEvent<HTMLInputElement>) => void;
-  children: ReactNode;
-}) {
-  return (
-    <label className="flex cursor-pointer items-center gap-2.5">
-      <span className="relative size-3.5 shrink-0">
-        <input
-          type="checkbox"
-          checked={checked}
-          onChange={onChange}
-          className="peer size-full appearance-none rounded-[2px] border border-white/30 bg-white/5 checked:border-white checked:bg-white"
-        />
-        <svg
-          viewBox="0 0 12 12"
-          className="pointer-events-none absolute inset-0 hidden size-full p-0.5 text-black peer-checked:block"
-          fill="none"
-          aria-hidden="true"
-        >
-          <path
-            d="M3 6.2 5 8.1 9 3.9"
-            stroke="currentColor"
-            strokeWidth="1.6"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </svg>
-      </span>
-      <span>{children}</span>
-    </label>
-  );
-}
-
-function PasswordStrengthMeter({
-  strength,
-}: {
-  strength: ReturnType<typeof computeStrength>;
-}) {
-  const items = [
-    { ok: strength.checks.length, text: "8+ chars" },
-    { ok: strength.checks.upper, text: "Uppercase" },
-    { ok: strength.checks.lower, text: "Lowercase" },
-    { ok: strength.checks.number, text: "Number" },
-    { ok: strength.checks.symbol, text: "Symbol" },
-  ];
-
-  return (
-    <div className="space-y-2 rounded-[10px] border border-white/10 bg-white/[0.03] p-3 text-xs">
-      <div className="flex items-center justify-between">
-        <span className="text-white/55">Password strength</span>
-        <span className="font-medium text-white">{strength.label}</span>
-      </div>
-      <div className="grid grid-cols-5 gap-1">
-        {[1, 2, 3, 4, 5].map((n) => (
-          <span
-            key={n}
-            className={`h-1 rounded-full ${
-              n <= strength.passed ? strength.color : "bg-white/10"
-            }`}
-          />
-        ))}
-      </div>
-      <div className="flex flex-wrap gap-x-3 gap-y-1 text-white/55">
-        {items.map((item) => (
-          <span key={item.text} className="inline-flex items-center gap-1">
-            {item.ok ? (
-              <CheckCircle2 className="size-3 text-emerald-400" aria-hidden="true" />
-            ) : (
-              <XCircle className="size-3 text-white/30" aria-hidden="true" />
-            )}
-            <span className={item.ok ? "text-white/85" : ""}>{item.text}</span>
-          </span>
-        ))}
-      </div>
-    </div>
   );
 }
 

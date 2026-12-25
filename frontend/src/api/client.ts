@@ -824,6 +824,48 @@ export async function signInWithCredentials(input: {
   return handleResponse<AuthSession>(res);
 }
 
+/** Request a 6-digit passwordless sign-in code sent to the given email. */
+export async function requestEmailCode(email: string): Promise<{ message: string }> {
+  const res = await fetch(`${API}/auth/email/request-code`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email }),
+  });
+  return handleResponse<{ message: string }>(res);
+}
+
+/** Verify the 6-digit email sign-in code and start a session. */
+export async function verifyEmailCode(email: string, code: string): Promise<AuthSession> {
+  const res = await fetch(`${API}/auth/email/verify-code`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, code }),
+  });
+  return handleResponse<AuthSession>(res);
+}
+
+/** Request a secure, single-use magic sign-in link sent to the given email. */
+export async function requestMagicLink(email: string): Promise<{ message: string }> {
+  const res = await fetch(`${API}/auth/email/magic-link`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email }),
+  });
+  return handleResponse<{ message: string }>(res);
+}
+
+/** Verify a magic-link token and start an authenticated session. */
+export async function verifyMagicLink(token: string): Promise<AuthSession> {
+  const res = await fetch(`${API}/auth/email/magic-link/verify`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token }),
+  });
+  return handleResponse<AuthSession>(res);
+}
+
 /** Sync Google OAuth profile with backend database. */
 export async function syncGoogleUser(input: {
   email: string;

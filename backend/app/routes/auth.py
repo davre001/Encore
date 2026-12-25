@@ -41,9 +41,14 @@ from ..models.schemas import (
 from ..models.user import PasswordReset, User
 from ..services import passkeys, sessions
 from ..services.email import (
+    EMAIL_DEBUG_LOG_CODES,
     generate_six_digit_code,
+    resend_configured,
+    send_email_login_code,
+    send_magic_login_link_email,
     send_new_device_login_email,
     send_password_reset_email,
+    smtp_configured,
 )
 from ..services.security import create_access_token, validate_password_strength
 
@@ -916,5 +921,167 @@ def passkey_login_verify(
         raise HTTPException(status_code=404, detail="User account not found.")
 
     passkeys.touch_passkey(body.credentialId)
+    return _auth_response(user, request, response)
+
+
+# ---------------------------------------------------------------------------
+# Passwordless email sign-in / sign-up via 6-digit verification code
+# ---------------------------------------------------------------------------
+_EMAIL_LOGIN_CODES: dict[str, tuple[str, float]] = {}
+
+
+class _EmailCodeRequest(BaseModel):
+    email: str
+
+
+class _EmailCodeVerify(BaseModel):
+    email: str
+    code: str
+
+
+@router.post("/email/request-code", response_model=MessageResponse)
+def request_email_code(body: _EmailCodeRequest) -> MessageResponse:
+    email = body.email.strip().lower()
+    if not email or "@" not in email:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="A valid email address is required.",
+        )
+
+    code = generate_six_digit_code()
+    _EMAIL_LOGIN_CODES[email] = (code, time.time() + 15 * 60)
+
+    sent = send_email_login_code(email, code)
+    if not sent and not resend_configured() and not smtp_configured() and not EMAIL_DEBUG_LOG_CODES:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Email delivery is not configured on the server yet.",
+        )
+
+    return MessageResponse(message=f"We sent a 6-digit code to {email}.")
+
+
+@router.post("/email/verify-code", response_model=AuthResponse)
+def verify_email_code(
+    body: _EmailCodeVerify,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+) -> AuthResponse:
+    email = body.email.strip().lower()
+    code = body.code.strip()
+
+    entry = _EMAIL_LOGIN_CODES.get(email)
+    if not entry:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or expired verification code.",
+        )
+    stored_code, expires_at = entry
+    if time.time() > expires_at or not secrets.compare_digest(stored_code, code):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or expired verification code.",
+        )
+
+    _EMAIL_LOGIN_CODES.pop(email, None)
+
+    user = db.query(User).filter(User.email == email).first()
+    if not user:
+        display_name = email.split("@")[0].replace(".", " ").replace("_", " ").title() or "Creator"
+        user = User(
+            id=User.new_id(),
+            email=email,
+            name=display_name,
+            auth_provider="email",
+            onboarded=False,
+            created_at=int(time.time() * 1000),
+        )
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+
+    return _auth_response(user, request, response)
+
+
+# ---------------------------------------------------------------------------
+# Passwordless email sign-in / sign-up via secure single-use magic link
+# ---------------------------------------------------------------------------
+_MAGIC_LINK_TOKENS: dict[str, tuple[str, float]] = {}
+
+
+class _MagicLinkRequest(BaseModel):
+    email: str
+
+
+class _MagicLinkVerify(BaseModel):
+    token: str
+
+
+@router.post("/email/magic-link", response_model=MessageResponse)
+def request_magic_link(body: _MagicLinkRequest) -> MessageResponse:
+    email = body.email.strip().lower()
+    if not email or "@" not in email:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="A valid email address is required.",
+        )
+
+    now = time.time()
+    expired = [tok for tok, (_, exp) in _MAGIC_LINK_TOKENS.items() if now > exp]
+    for tok in expired:
+        _MAGIC_LINK_TOKENS.pop(tok, None)
+
+    token = secrets.token_urlsafe(32)
+    _MAGIC_LINK_TOKENS[token] = (email, now + 15 * 60)
+
+    login_url = f"{FRONTEND_ORIGIN.rstrip('/')}/signin?magic_token={token}"
+    sent = send_magic_login_link_email(email, login_url)
+    if not sent and not resend_configured() and not smtp_configured() and not EMAIL_DEBUG_LOG_CODES:
+        _MAGIC_LINK_TOKENS.pop(token, None)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Email delivery is not configured on the server yet.",
+        )
+
+    return MessageResponse(message=f"We sent a secure sign-in link to {email}.")
+
+
+@router.post("/email/magic-link/verify", response_model=AuthResponse)
+def verify_magic_link(
+    body: _MagicLinkVerify,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+) -> AuthResponse:
+    token = body.token.strip()
+    entry = _MAGIC_LINK_TOKENS.pop(token, None)
+    if not entry:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This sign-in link is invalid or has expired. Please request a new one.",
+        )
+    email, expires_at = entry
+    if time.time() > expires_at:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This sign-in link is invalid or has expired. Please request a new one.",
+        )
+
+    user = db.query(User).filter(User.email == email).first()
+    if not user:
+        display_name = email.split("@")[0].replace(".", " ").replace("_", " ").title() or "Creator"
+        user = User(
+            id=User.new_id(),
+            email=email,
+            name=display_name,
+            auth_provider="email",
+            onboarded=False,
+            created_at=int(time.time() * 1000),
+        )
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+
     return _auth_response(user, request, response)
 
