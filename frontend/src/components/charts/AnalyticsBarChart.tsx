@@ -104,7 +104,6 @@ export default function AnalyticsBarChart({
   range,
   title = "YouTube Shorts Activity",
   description,
-  median,
   height = 280,
   headerAction,
   className,
@@ -113,7 +112,6 @@ export default function AnalyticsBarChart({
   range: AnalyticsRange;
   title?: string;
   description?: string;
-  median?: number;
   height?: number;
   headerAction?: ReactNode;
   className?: string;
@@ -135,10 +133,6 @@ export default function AnalyticsBarChart({
         legendLabel: "Shorts Uploaded",
         color: "var(--chart-2)",
       }}
-      referenceY={median}
-      referenceLabel={
-        median && median > 0 ? `Median ${median.toLocaleString()}` : undefined
-      }
       height={height}
       headerAction={headerAction}
       className={className}

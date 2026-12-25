@@ -218,18 +218,12 @@ export default function Home() {
           range="week"
           title="Views this week"
           description="YouTube views from the last 7 days, against your median."
-          median={summary.median}
           height={270}
           className="h-full"
           headerAction={
-            <div className="flex items-center gap-3">
-              <span className="trend trend--up">
-                <TrendingUp aria-hidden="true" /> {aboveShare}%
-              </span>
-              <Link href="/analytics" className="panel__meta">
-                Full analytics
-              </Link>
-            </div>
+            <span className="trend trend--up">
+              <TrendingUp aria-hidden="true" /> {aboveShare}%
+            </span>
           }
         />
 

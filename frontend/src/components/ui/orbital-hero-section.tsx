@@ -254,6 +254,7 @@ export function OrbitalHeroSection({
   paused = false,
   sunColor = "#FFF2CC",
   className = "",
+  style,
   children,
   ...rest
 }: OrbitalHeroSectionProps) {
@@ -955,6 +956,7 @@ export function OrbitalHeroSection({
     <div
       ref={hostRef}
       className={`relative isolate h-full w-full overflow-hidden bg-black ${className}`}
+      style={{ backgroundColor: "#000000", minHeight: "100svh", ...style }}
       {...rest}
     >
       <canvas ref={canvasRef} aria-hidden="true" className="absolute inset-0 h-full w-full" />

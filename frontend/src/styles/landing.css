@@ -114,19 +114,15 @@
 
 .landing-hero__title {
   font-family: var(--font-display-hero), var(--font-sans);
-  font-optical-sizing: auto;
-  /* Scaled up ~35% from clamp(2rem, 5vw, 3.1rem) — the old size read small in
-     the hero. Still fluid (vw term) and capped, and the 20ch max-width +
-     balance keep it to a tidy two lines that fit the frame on every width. */
-  font-size: clamp(2.7rem, 6.75vw, 4.2rem);
-  /* Uppercase display face (Bricolage Grotesque) with open tracking + a touch
-     more leading — the old -0.03em tracking read cramped ("shrunk"). */
+  font-size: clamp(1.3rem, 3.08vw, 2.84rem);
   font-weight: 800;
+  font-stretch: 125%;
+  font-variation-settings: "wdth" 125;
   line-height: 1.06;
-  letter-spacing: 0.02em;
+  letter-spacing: 0.025em;
   text-transform: uppercase;
-  text-wrap: balance;
-  max-width: 20ch;
+  text-wrap: initial;
+  max-width: none;
   margin-inline: auto;
   color: #fff;
   text-shadow: 0 2px 40px rgba(20, 10, 4, 0.55);
@@ -268,12 +264,11 @@
 .landing-hero__lede {
   font-family: var(--font-sans);
   margin-inline: auto;
-  /* Nudged up a touch from clamp(0.82rem, 1.7vw, 1.05rem). */
-  font-size: clamp(0.92rem, 1.9vw, 1.2rem);
+  font-size: clamp(0.95rem, 1.3vw, 1.15rem);
   font-weight: 300;
   line-height: 1.4;
   letter-spacing: -0.005em;
-  color: rgba(254, 243, 226, 0.78);
+  color: rgba(235, 232, 228, 0.74);
   white-space: nowrap;
 }
 

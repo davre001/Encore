@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { Inter, Geist_Mono, Bricolage_Grotesque } from "next/font/google";
+import { Inter, Geist_Mono, Archivo } from "next/font/google";
 import { AuthProvider } from "@/context/AuthContext";
 import Layout from "@/layout/Layout";
 import "@/styles/index.css";
@@ -28,11 +28,10 @@ const geistMono = Geist_Mono({
   display: "swap",
 });
 
-/* Hero display face — a characterful editorial grotesque for the landing
- * headline (uppercase). Variable font, so any weight in its axis works; the
- * body copy stays on Inter. Swap the family here to audition another display. */
-const bricolage = Bricolage_Grotesque({
+/* Hero display face — extended wide bold neo-grotesque for the landing headline. */
+const archivo = Archivo({
   subsets: ["latin"],
+  axes: ["wdth"],
   variable: "--font-display-hero",
   display: "swap",
 });
@@ -49,8 +48,12 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className={`dark ${inter.variable} ${geistMono.variable} ${bricolage.variable}`}>
-      <body>
+    <html
+      lang="en"
+      className={`dark ${inter.variable} ${geistMono.variable} ${archivo.variable}`}
+      style={{ backgroundColor: "#000000", colorScheme: "dark" }}
+    >
+      <body style={{ backgroundColor: "#000000", color: "#ffffff", margin: 0 }}>
         <AuthProvider>
           <Layout>{children}</Layout>
         </AuthProvider>

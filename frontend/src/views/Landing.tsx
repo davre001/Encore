@@ -17,7 +17,7 @@ export default function Landing() {
   }, [ready, user, router]);
 
   return (
-    <div className="landing landing--agent">
+    <div className="landing landing--agent" style={{ backgroundColor: "#000000" }}>
       <header className="landing-bar landing-bar--over">
         <span className="nav__mark">
           <span className="nav__glyph" aria-hidden="true" />

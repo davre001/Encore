@@ -1,6 +1,6 @@
 "use client";
 
-import { barY, defineChart, ruleY } from "@tanstack/charts";
+import { barY, defineChart } from "@tanstack/charts";
 import { motion } from "@tanstack/charts/motion";
 import { tooltip } from "@tanstack/charts/tooltip";
 import { Chart } from "@tanstack/react-charts/core";
@@ -8,7 +8,7 @@ import type { ReactNode } from "react";
 import { useMemo, useState } from "react";
 
 import { extent, max } from "d3-array";
-import { scaleLinear, scaleTime } from "d3-scale";
+import { scaleBand, scaleLinear, scaleTime } from "d3-scale";
 
 import {
   Card,
@@ -22,6 +22,7 @@ import { cn } from "@/lib/utils";
 
 export interface BarChartDatum {
   date: Date;
+  key?: string;
   label?: string;
   primary: number;
   secondary: number;
@@ -38,10 +39,9 @@ export interface BarChartInteractiveProps {
   title?: string;
   description?: string;
   data?: BarChartDatum[];
+  xMode?: "time" | "band";
   primaryTab?: BarChartTabConfig;
   secondaryTab?: BarChartTabConfig;
-  referenceY?: number;
-  referenceLabel?: string;
   headerAction?: ReactNode;
   footer?: ReactNode;
   height?: number;
@@ -55,6 +55,12 @@ const motionRenderer = motion({
   initial: "always",
   transition: { type: "spring", stiffness: 140, damping: 16, mass: 0.8 },
 });
+
+const formatShortDate = (date: Date) =>
+  date.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+  });
 
 const formatTooltipDate = (date: unknown) => {
   if (!(date instanceof Date)) return "";
@@ -87,10 +93,9 @@ export const BarChartInteractive = ({
   title = "Activity Highlights",
   description = "Interactive bar chart summary",
   data = [],
+  xMode = "time",
   primaryTab = { label: "Views", color: "var(--chart-1)" },
   secondaryTab = { label: "Uploads", color: "var(--chart-2)" },
-  referenceY,
-  referenceLabel,
   headerAction,
   footer,
   height = 280,
@@ -98,9 +103,6 @@ export const BarChartInteractive = ({
   emptyMessage = "No activity recorded in this range yet.",
 }: BarChartInteractiveProps) => {
   const [activeTab, setActiveTab] = useState<MetricTab>("primary");
-
-  const showReference =
-    typeof referenceY === "number" && referenceY > 0 && activeTab === "primary";
 
   const chartConfig = useMemo<ChartConfig>(
     () => ({
@@ -141,44 +143,75 @@ export const BarChartInteractive = ({
   const definition = useMemo(() => {
     if (data.length === 0) return null;
 
-    const [rawMin, rawMax] = extent(data, (d) => d.date);
-    if (!rawMin || !rawMax) return null;
-
-    const xDomain: [Date, Date] =
-      rawMin.getTime() === rawMax.getTime()
-        ? [
-            new Date(rawMin.getTime() - HALF_DAY_MS),
-            new Date(rawMax.getTime() + HALF_DAY_MS),
-          ]
-        : [rawMin, rawMax];
+    const rows = data.map((d, i) => ({
+      ...d,
+      bandKey: d.key ?? `${d.date.toISOString()}-${i}`,
+    }));
+    const byKey = new Map(rows.map((r) => [r.bandKey, r]));
 
     const activeColor = chartConfig[activeTab].color ?? "var(--chart-1)";
-    const dataMax = max(data, (d) => d[activeTab]) ?? 0;
-    const yMax = showReference ? Math.max(dataMax, referenceY) : dataMax;
+    const yMax = max(rows, (d) => d[activeTab]) ?? 0;
     const yUpper = computeYUpperBound(yMax);
 
-    const barMark = barY(data, {
-      id: "activity-bar",
-      key: (d) => d.date.toISOString(),
-      x: (d) => d.date,
-      y: (d) => d[activeTab],
-      fill: activeColor,
-      radius: 2,
-    });
+    const [rawMin, rawMax] = extent(rows, (d) => d.date);
+    if (xMode === "time" && (!rawMin || !rawMax)) return null;
 
-    const marks = showReference
-      ? [
-          barMark,
-          ruleY([referenceY], {
-            id: "median-rule",
-            y: (d) => d,
-            stroke: "var(--muted-foreground)",
-            strokeOpacity: 0.65,
-            strokeWidth: 1.5,
-            strokeDasharray: "4 4",
-          }),
-        ]
-      : [barMark];
+    const xDomain: [Date, Date] =
+      rawMin && rawMax
+        ? rawMin.getTime() === rawMax.getTime()
+          ? [
+              new Date(rawMin.getTime() - HALF_DAY_MS),
+              new Date(rawMax.getTime() + HALF_DAY_MS),
+            ]
+          : [rawMin, rawMax]
+        : [new Date(), new Date()];
+
+    const barMark =
+      xMode === "band"
+        ? barY(rows, {
+            id: "activity-bar",
+            key: (d) => d.bandKey,
+            x: (d) => d.bandKey,
+            y: (d) => d[activeTab],
+            fill: activeColor,
+            radius: 2,
+          })
+        : barY(rows, {
+            id: "activity-bar",
+            key: (d) => d.date.toISOString(),
+            x: (d) => d.date,
+            y: (d) => d[activeTab],
+            fill: activeColor,
+            radius: 2,
+          });
+
+    const xScaleConfig =
+      xMode === "band"
+        ? {
+            scale: scaleBand<string>()
+              .domain(rows.map((r) => r.bandKey))
+              .padding(0.28),
+            axis: {
+              ticks: {
+                format: (val: string) => {
+                  const row = byKey.get(val);
+                  return row ? formatShortDate(row.date) : val;
+                },
+              },
+              tickLabels: {
+                thin: true,
+              },
+            },
+          }
+        : {
+            scale: scaleTime().domain(xDomain),
+            axis: {
+              ticks: {
+                format: (value: Date) =>
+                  value instanceof Date ? formatShortDate(value) : String(value),
+              },
+            },
+          };
 
     return defineChart(
       {
@@ -191,11 +224,9 @@ export const BarChartInteractive = ({
             mass: 0.8,
           },
         },
-        marks,
+        marks: [barMark],
         scales: {
-          x: {
-            scale: scaleTime().domain(xDomain),
-          },
+          x: xScaleConfig,
           y: {
             scale: scaleLinear().domain([0, yUpper]).nice(),
             grid: true,
@@ -211,9 +242,9 @@ export const BarChartInteractive = ({
           content: (points) => {
             const barPoint = points.find((p) => isBarChartDatum(p.datum));
             const datum = barPoint?.datum as BarChartDatum | undefined;
-            if (!barPoint || !datum) return { rows: [] };
+            if (!datum) return { rows: [] };
 
-            const dateText = formatTooltipDate(barPoint.xValue);
+            const dateText = formatTooltipDate(datum.date);
             const tooltipTitle = datum.label
               ? `${datum.label} · ${dateText}`
               : dateText;
@@ -232,7 +263,7 @@ export const BarChartInteractive = ({
         },
       },
     );
-  }, [activeTab, chartConfig, data, referenceY, showReference]);
+  }, [activeTab, chartConfig, data, xMode]);
 
   const activeColor = chartConfig[activeTab].color ?? "var(--chart-1)";
 
@@ -268,23 +299,12 @@ export const BarChartInteractive = ({
       </CardHeader>
 
       <CardContent className="px-2 pt-4 sm:p-6 sm:pt-8">
-        <div className="text-muted-foreground mb-4 flex flex-wrap items-center justify-end gap-4 text-xs font-medium">
-          {showReference && referenceLabel ? (
-            <div className="flex items-center gap-2">
-              <span
-                aria-hidden="true"
-                className="inline-block w-4 border-t border-dashed border-muted-foreground/80"
-              />
-              <span>{referenceLabel}</span>
-            </div>
-          ) : null}
-          <div className="flex items-center gap-2">
-            <span
-              className="h-2.5 w-2.5 rounded-full transition-colors duration-300"
-              style={{ backgroundColor: activeColor }}
-            />
-            <span>{legendLabels[activeTab]}</span>
-          </div>
+        <div className="text-muted-foreground mb-4 flex items-center justify-end gap-2 text-xs font-medium">
+          <span
+            className="h-2.5 w-2.5 rounded-full transition-colors duration-300"
+            style={{ backgroundColor: activeColor }}
+          />
+          <span>{legendLabels[activeTab]}</span>
         </div>
 
         {definition ? (

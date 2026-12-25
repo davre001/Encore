@@ -548,6 +548,7 @@ export default function Editor() {
   // publishing). Analysis phases come from analysisStatus instead, and every
   // action clears this in a finally so a finished bar never lingers on screen.
   const [actionProgress, setActionProgress] = useState<{ label: string; percent: number } | null>(null);
+  const [resumedProject, setResumedProject] = useState(false);
   const taskFailureRef = useRef<string | null>(null);
   const [actionStopped, setActionStopped] = useState(false);
   const stoppedActionRef = useRef(false);
@@ -714,6 +715,7 @@ export default function Editor() {
     if (!qProject) {
       return;
     }
+    setResumedProject(true);
     setProjectLoading(true);
     // Chat can restore from the URL while the video's project state loads.
     projectIdRef.current = qProject;
@@ -788,7 +790,13 @@ export default function Editor() {
               setClips(foundClips);
               serverClipIds.current = new Set(foundClips.map((clip) => clip.id));
               setSelectedClipId(foundClips[0]?.id ?? null);
-              if (status) setAnalysisStatus(status);
+              if (status) {
+                setAnalysisStatus(
+                  (foundMoments.length > 0 || foundClips.length > 0) && !status.done
+                    ? completedAnalysisStatus(proj.videoId!, foundMoments.length)
+                    : status,
+                );
+              }
             })
             .catch((error) => {
               if (!mounted || token !== projectLoadToken.current) return;
@@ -1214,6 +1222,7 @@ export default function Editor() {
   /* ---- Take ---- */
 
   async function handleUpload(file: File) {
+    setResumedProject(false);
     sourceUnavailableRef.current = false;
     const importedName = stem(file.name) || "Untitled";
     // The saved project had not finished opening, so this import is a new
@@ -1403,6 +1412,7 @@ export default function Editor() {
     momentId: string,
     decision: "accept" | "reject",
   ) {
+    setResumedProject(false);
     try {
       const updated = await api.decideMoment(momentId, decision);
       setMoments((prev) => prev.map((m) => (m.id === momentId ? updated : m)));
@@ -1554,6 +1564,7 @@ export default function Editor() {
     }
   }
   function handleReset() {
+    setResumedProject(false);
     projectLoadToken.current += 1;
     isInitialLoad.current = false;
     loadedProject.current = null;
@@ -1738,6 +1749,7 @@ export default function Editor() {
   }
 
   async function handleGenerateCaptions(clipId: string, language: CaptionLanguage) {
+    setResumedProject(false);
     const clip = clips.find((item) => item.id === clipId);
     if (!clip) return;
     await generateCaptionTrackForRange({
@@ -2833,6 +2845,7 @@ export default function Editor() {
     }
   }
   async function handleExport(target: ExportTarget) {
+    setResumedProject(false);
     const clip = exportClip;
     if (!clip || exporting) return;
     setSelectedClipId(clip.id);
@@ -3367,9 +3380,7 @@ export default function Editor() {
     // composer, and nothing here is thinking — the progress loader below is the
     // honest report, and chatBusy does not gate the input anyway.
     taskFailureRef.current = null;
-    setBusy(true);
     try {
-      setActionProgress({ label: "Checking where the last run stopped", percent: 8 });
       const [serverMoments, serverClips] = await Promise.all([
         api.listMoments(video.id),
         api.listClips(video.id),
@@ -3386,6 +3397,7 @@ export default function Editor() {
       if (undecided.length) {
         setTool("moments");
         if (aiPermissionMode === "auto") {
+          setBusy(true);
           setActionProgress({
             label: `Resuming ${undecided.length} undecided moment${
               undecided.length === 1 ? "" : "s"
@@ -3412,6 +3424,7 @@ export default function Editor() {
         setSelectedClipId(best.id);
         if (aiPermissionMode === "auto") {
           if (publishingClipIds.current.size > 0) return;
+          setBusy(true);
           await shipToYouTube(best);
         } else {
           pushMind(
@@ -3423,8 +3436,8 @@ export default function Editor() {
         return;
       }
 
-      // Stage 3 - nothing was in flight. The loader already checked state; do
-      // not add a chat bubble after a finished publish or a no-op resume.
+      // Stage 3 - nothing was in flight. Do not trigger the task progress popup
+      // or add a chat bubble after a finished publish or a no-op resume.
       setTool("cuts");
       return;
     } catch (err: any) {
@@ -3480,6 +3493,7 @@ export default function Editor() {
     void resumeWork();
   }, [video?.id, aiPermissionMode, busy, actionStopped, moments, clips]);
   async function handleSend(text: string) {
+    setResumedProject(false);
     let targetId = projectIdRef.current;
     if (!targetId) {
       setChatBusy(true);
@@ -3944,6 +3958,8 @@ export default function Editor() {
             analysisRunning={!!analysisStatus && !analysisStatus.done}
             analysisError={analysisStatus?.stage === "error" ? analysisStatus.message : null}
             error={taskFailureRef.current}
+            resetKey={projectToOpen ?? projectId ?? "new"}
+            hideOnComplete={resumedProject}
             message={analysisStatus && !analysisStatus.done
               ? analysisStatus.message || analysisStageLabel(analysisStatus.stage)
               : actionProgress?.label || statusText || "Preparing your task?"}

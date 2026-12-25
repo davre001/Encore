@@ -86,13 +86,32 @@ type TrackerProps = TaskProgressProps & {
   error?: string | null;
   analysisRunning: boolean;
   analysisError?: string | null;
+  resetKey?: string | null;
+  hideOnComplete?: boolean;
 };
 
-export function TaskProgressTracker({ active, stopped, error, analysisRunning, analysisError, message, percent, onStop }: TrackerProps) {
+export function TaskProgressTracker({
+  active,
+  stopped,
+  error,
+  analysisRunning,
+  analysisError,
+  resetKey,
+  hideOnComplete = false,
+  message,
+  percent,
+  onStop,
+}: TrackerProps) {
   const [task, setTask] = useState<(TaskProgressProps & { id: number }) | null>(null);
   const wasActive = useRef(false);
   const lastWasAnalysis = useRef(false);
   const sequence = useRef(0);
+
+  useEffect(() => {
+    wasActive.current = false;
+    lastWasAnalysis.current = false;
+    setTask(null);
+  }, [resetKey]);
 
   useEffect(() => {
     if (stopped) {
@@ -110,11 +129,15 @@ export function TaskProgressTracker({ active, stopped, error, analysisRunning, a
     } else if (wasActive.current) {
       wasActive.current = false;
       const failure = error || (lastWasAnalysis.current ? analysisError : null);
-      setTask((previous) => previous ? { ...previous, status: failure ? "error" : "success", message: failure || "Your task finished successfully." } : null);
+      if (!failure && hideOnComplete) {
+        setTask(null);
+      } else {
+        setTask((previous) => previous ? { ...previous, status: failure ? "error" : "success", message: failure || "Your task finished successfully." } : null);
+      }
     }
     // onStop is read from the current render below; callback identity must not restart tracking.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, stopped, error, analysisRunning, analysisError, message, percent]);
+  }, [active, stopped, error, analysisRunning, analysisError, hideOnComplete, message, percent]);
 
   return task ? <TaskProgress key={task.id} {...task} onStop={onStop} onDismiss={() => setTask(null)} /> : null;
 }

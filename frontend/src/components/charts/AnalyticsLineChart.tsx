@@ -370,7 +370,7 @@ export default function AnalyticsLineChart({
 
             <ChartTooltip
               content={<CustomTooltip metrics={metrics} />}
-              cursor={{ strokeDasharray: '3 3', stroke: '#9ca3af' }}
+              cursor={{ stroke: 'var(--border)' }}
             />
 
             <rect

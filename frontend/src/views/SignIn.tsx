@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect } from "react";
-import { LoginPage } from "@/components/ui/sign-in-page";
+import AuthSectionOne from "@/components/ui/auth-section-1";
 import { useAuth } from "@/context/AuthContext";
 
 export default function SignIn() {
@@ -15,5 +15,5 @@ export default function SignIn() {
     }
   }, [ready, user, router]);
 
-  return <LoginPage mode="signin" />;
+  return <AuthSectionOne mode="signin" />;
 }

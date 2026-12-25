@@ -99,7 +99,10 @@ export default function LandingHero() {
   }
 
   return (
-    <section className="relative w-full min-h-[100svh]">
+    <section
+      className="relative w-full min-h-[100svh]"
+      style={{ minHeight: "100svh", backgroundColor: "#000000" }}
+    >
       <OrbitalHeroSection
         planets={ENCORE_SYSTEM}
         sunColor="#ffe9dd"
@@ -113,7 +116,7 @@ export default function LandingHero() {
         {/* Copy column. Left-aligned on the veiled edge; on mobile it sits high
             and clears the low Sun. pt clears the absolute header bar. */}
         <div className="flex h-full min-h-[100svh] items-start px-6 pt-28 sm:px-10 md:items-center md:pt-0 lg:px-[6vw]">
-          <div className="max-w-[42rem]">
+          <div className="max-w-full">
             <p
               className="landing-hero__eyebrow landing-rise"
               style={{ ...LEFT, color: "rgba(242, 194, 158, 0.82)", animationDelay: "0.05s" }}
@@ -121,22 +124,17 @@ export default function LandingHero() {
               Persistent AI video editor
             </p>
 
-            {/* Reuses the approved Bricolage-uppercase treatment; the inline
-                LEFT override only undoes the centred layout so the headline
-                reads flush-left against the scrim. Broken to two explicit lines
-                ("Every long take" / "hides a hit"); each line sits well under
-                the class's 20ch cap, so the hard break never overflows. */}
+            {/* Extended wide bold neo-grotesque treatment on two fixed lines. */}
             <h1
-              className="landing-hero__title landing-rise mt-4"
+              className="landing-hero__title landing-rise mt-3.5"
               style={{
                 ...LEFT,
                 textShadow: "0 2px 44px rgba(8,5,3,0.6)",
                 animationDelay: "0.16s",
               }}
             >
-              Every long take
-              <br />
-              hides a hit
+              <span className="block whitespace-nowrap">Every long take</span>
+              <span className="block whitespace-nowrap">hides a hit</span>
             </h1>
 
             <p

@@ -12,6 +12,7 @@ import {
 } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import * as api from "@/api/client";
+import { CookiePanel } from "@/components/ui/cookie-banner-1";
 import {
   hasLocalDevicePasskey,
   markLocalDevicePasskey,
@@ -309,63 +310,36 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           </div>
         </div>
       ) : null}
-      {passkeyPromptUser && user ? (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Set up device passkey"
-          style={{
-            position: "fixed",
-            right: "1.25rem",
-            bottom: "1.25rem",
-            zIndex: 1000,
-            maxWidth: "23rem",
-            padding: "1rem 1.15rem",
-            borderRadius: "14px",
-            background: "var(--popover, #141518)",
-            border: "1px solid var(--border, rgba(255,255,255,0.14))",
-            boxShadow: "0 18px 42px rgba(0,0,0,0.45)",
-            color: "var(--foreground, #fff)",
-          }}
-        >
-          <strong style={{ display: "block", fontSize: "0.95rem" }}>
-            Generate a passkey for this device
-          </strong>
-          <p
-            style={{
-              fontSize: "0.82rem",
-              color: "var(--muted-foreground, #a1a1aa)",
-              marginTop: "0.35rem",
-              lineHeight: 1.45,
-            }}
-          >
-            Sign in faster next time using your device&apos;s Windows Hello, Touch ID, Face ID, or PIN.
-          </p>
-          {passkeyError ? (
-            <p style={{ fontSize: "0.8rem", color: "#ef4444", marginTop: "0.45rem" }}>
-              {passkeyError}
-            </p>
-          ) : null}
-          <div style={{ display: "flex", gap: "0.5rem", marginTop: "0.85rem" }}>
-            <button
-              type="button"
-              className="btn btn--primary btn--small"
-              disabled={passkeyBusy}
-              onClick={handleCreatePasskey}
-            >
-              {passkeyBusy ? "Generating..." : "Create passkey"}
-            </button>
-            <button
-              type="button"
-              className="btn btn--ghost-solid btn--small"
-              disabled={passkeyBusy}
-              onClick={handleSkipPasskey}
-            >
-              Not now
-            </button>
-          </div>
-        </div>
-      ) : null}
+      <CookiePanel
+        open={Boolean(passkeyPromptUser && user)}
+        icon="shield"
+        zIndexClass="z-[1000]"
+        title="Enable passkey on this device"
+        message="Sign in faster next time using your device's Windows Hello, Touch ID, Face ID, or PIN."
+        showLegalLinks={false}
+        customizeText="Learn more"
+        secondaryActionText="Not now"
+        onSecondaryAction={handleSkipPasskey}
+        acceptText={passkeyBusy ? "Generating..." : "Create passkey"}
+        acceptDisabled={passkeyBusy}
+        onAccept={handleCreatePasskey}
+        onDismiss={handleSkipPasskey}
+        error={passkeyError}
+        infoItems={[
+          {
+            title: "Device-bound security",
+            desc: "Protected by your device biometrics or PIN. Private keys never leave this device.",
+          },
+          {
+            title: "Multi-account ready",
+            desc: "Each account on this browser keeps its own passkey cleanly separated.",
+          },
+          {
+            title: "One-tap sign in",
+            desc: "Use Sign in with Passkey next time instead of typing your password.",
+          },
+        ]}
+      />
     </AuthContext.Provider>
   );
 }
