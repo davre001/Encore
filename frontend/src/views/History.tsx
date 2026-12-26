@@ -20,6 +20,8 @@ import Reveal from "@/components/motion/Reveal";
 import { Stagger, StaggerItem } from "@/components/motion/Stagger";
 import { useReducedMotionSafe } from "@/components/motion/useReducedMotionSafe";
 import { DUR, EASE } from "@/lib/motion";
+import { ProjectLoadingOverlay } from "@/components/ui/project-loading-overlay";
+import { Spokes } from "@/components/ui/spokes";
 import * as api from "@/api/client";
 import { useAuth } from "@/context/AuthContext";
 import { loadAnalytics } from "@/lib/analyticsCache";
@@ -81,6 +83,14 @@ export default function History() {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [aiDiagnoses, setAiDiagnoses] = useState<Record<string, FlopDiagnosis>>({});
   const [diagnosingIds, setDiagnosingIds] = useState<Record<string, boolean>>({});
+  const [openingProject, setOpeningProject] = useState<{ id: string; title: string } | null>(null);
+
+  function openProject(item: HistoryItem) {
+    if (openingProject) return;
+    setMenuId(null);
+    setOpeningProject({ id: item.id, title: item.title });
+    router.push(`/editor?project=${item.id}`);
+  }
 
   useEffect(() => {
     const tick = window.setInterval(() => setNowMs(Date.now()), 60_000);
@@ -431,17 +441,35 @@ export default function History() {
                         <button
                           type="button"
                           className="btn btn--primary hist__resume"
-                          onClick={() => router.push(`/editor?project=${item.id}`)}
+                          disabled={Boolean(openingProject)}
+                          onClick={() => openProject(item)}
                         >
-                          <Play /> Continue
+                          {openingProject?.id === item.id ? (
+                            <>
+                              <Spokes className="size-3.5" aria-hidden="true" /> Opening...
+                            </>
+                          ) : (
+                            <>
+                              <Play /> Continue
+                            </>
+                          )}
                         </button>
                       ) : (
                         <button
                           type="button"
                           className="btn btn--ghost hist__resume"
-                          onClick={() => router.push(`/editor?project=${item.id}`)}
+                          disabled={Boolean(openingProject)}
+                          onClick={() => openProject(item)}
                         >
-                          <Play /> Resume
+                          {openingProject?.id === item.id ? (
+                            <>
+                              <Spokes className="size-3.5" aria-hidden="true" /> Opening...
+                            </>
+                          ) : (
+                            <>
+                              <Play /> Resume
+                            </>
+                          )}
                         </button>
                       )}
 
@@ -486,10 +514,8 @@ export default function History() {
                               <button
                                 type="button"
                                 role="menuitem"
-                                onClick={() => {
-                                  setMenuId(null);
-                                  router.push(`/editor?project=${item.id}`);
-                                }}
+                                disabled={Boolean(openingProject)}
+                                onClick={() => openProject(item)}
                               >
                                 Resume
                               </button>
@@ -604,12 +630,22 @@ export default function History() {
                                   marginTop: "0.65rem",
                                 }}
                               >
-                                <Link
-                                  href={`/editor?project=${item.id}`}
+                                <button
+                                  type="button"
                                   className="btn btn--primary btn--small"
+                                  disabled={Boolean(openingProject)}
+                                  onClick={() => openProject(item)}
                                 >
-                                  <Play /> Resume
-                                </Link>
+                                  {openingProject?.id === item.id ? (
+                                    <>
+                                      <Spokes className="size-3.5" aria-hidden="true" /> Opening...
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Play /> Resume
+                                    </>
+                                  )}
+                                </button>
                                 {aiDiag?.watchedVideo ? (
                                   <span
                                     style={{
@@ -637,6 +673,9 @@ export default function History() {
           </AnimatePresence>
         </Stagger>
       )}
+      {openingProject ? (
+        <ProjectLoadingOverlay title={openingProject.title} />
+      ) : null}
     </main>
   );
 }

@@ -20,6 +20,7 @@ import EditorActions, {
   type ExportTarget,
 } from "@/components/editor/EditorActions";
 import { TaskProgressTracker } from "@/components/ui/task-progress";
+import { ProjectLoadingOverlay } from "@/components/ui/project-loading-overlay";
 import Timeline from "@/components/editor/Timeline";
 import ToolPanel from "@/components/editor/ToolPanel";
 import ToolRail, { type ToolId } from "@/components/editor/ToolRail";
@@ -618,6 +619,7 @@ export default function Editor() {
 
   const stageRef = useRef<HTMLElement>(null);
   const monitorRef = useRef<HTMLDivElement>(null);
+  const [monitorEl, setMonitorEl] = useState<HTMLDivElement | null>(null);
   const stageFileRef = useRef<HTMLInputElement>(null);
   const [stageDrag, setStageDrag] = useState(false);
 
@@ -1382,7 +1384,6 @@ export default function Editor() {
       if (stoppedActionRef.current) return;
 
       setMoments(foundMoments);
-      setBusy(false);
 
       if (foundMoments.length > 0) {
         // Use the mode the toolbar is showing. Re-reading it from the server here
@@ -1405,6 +1406,7 @@ export default function Editor() {
         // Silent for the same reason: the status line already reports that no
         // moments surfaced, so this was the same sentence in two places.
       }
+      setBusy(false);
     } catch (err: any) {
       setBusy(false);
       const failure = analysisFailure("Upload failed", err);
@@ -2006,6 +2008,7 @@ export default function Editor() {
 
   async function reanalyzeTake() {
     if (!video?.id || busy) return;
+    setResumedProject(false);
     clearStoppedAction();
     setTool("moments");
     taskFailureRef.current = null;
@@ -2901,16 +2904,6 @@ export default function Editor() {
         } else showStatus("Publishing stopped.");
       }).catch((error) => showStatus(taskFailureRef.current = errorText("Couldn't stop publishing", error)));
     }
-    if (analysisStatus && !analysisStatus.done) {
-      setAnalysisStatus({
-        ...analysisStatus,
-        stage: "error",
-        message: "Stopped by user.",
-        errorType: "unknown",
-        updatedAt: Date.now(),
-        done: true,
-      });
-    }
     if (typeof window !== "undefined") {
       window.localStorage.setItem(stoppedActionKey(projectId), "1");
     }
@@ -2921,6 +2914,48 @@ export default function Editor() {
     setActionStopped(false);
     if (typeof window !== "undefined") {
       window.localStorage.removeItem(stoppedActionKey(projectId));
+    }
+  }
+
+  async function resumeCurrentAction() {
+    setResumedProject(false);
+    clearStoppedAction();
+    taskFailureRef.current = null;
+    if (!video?.id) {
+      setAnalysisStatus(null);
+      showStatus("Upload was paused before finishing. Drop your video again to restart.");
+      return;
+    }
+
+    try {
+      const latest = await api.getAnalysisStatus(video.id).catch(() => null);
+      if (latest && !latest.done) {
+        setAnalysisStatus(latest);
+        setBusy(true);
+        try {
+          const { foundMoments, latestStatus } = await pollMomentAnalysis(video.id);
+          if (stoppedActionRef.current) return;
+          setMoments(foundMoments);
+          if (foundMoments.length > 0 && aiPermissionMode === "auto") {
+            await autoApproveMoments(foundMoments);
+          } else if (latestStatus) {
+            setAnalysisStatus(latestStatus);
+          }
+        } finally {
+          setBusy(false);
+        }
+        return;
+      }
+
+      const serverMoments = await api.listMoments(video.id).catch(() => []);
+      if (serverMoments.length > 0) {
+        setMoments(serverMoments);
+        await resumeWork();
+      } else {
+        await reanalyzeTake();
+      }
+    } catch (err: unknown) {
+      showStatus(taskFailureRef.current = errorText("Couldn't resume", err));
     }
   }
 
@@ -3972,11 +4007,14 @@ export default function Editor() {
             error={taskFailureRef.current}
             resetKey={projectToOpen ?? projectId ?? "new"}
             hideOnComplete={resumedProject}
+            modalContainer={monitorEl}
             message={analysisStatus && !analysisStatus.done
               ? analysisStatus.message || analysisStageLabel(analysisStatus.stage)
               : actionProgress?.label || statusText || "Preparing your task?"}
             percent={analysisStatus && !analysisStatus.done ? analysisStatus.progress : actionProgress?.percent}
             onStop={() => void stopCurrentAction()}
+            onPause={() => void stopCurrentAction()}
+            onResume={() => void resumeCurrentAction()}
           />
         )}
       />
@@ -4019,7 +4057,10 @@ export default function Editor() {
       <section className="cut__stage" aria-label="Preview and timeline" ref={stageRef}>
         <div
           className="cut__monitor"
-          ref={monitorRef}
+          ref={(node) => {
+            monitorRef.current = node;
+            setMonitorEl((prev) => (prev === node ? prev : node));
+          }}
           onContextMenu={(event) => {
             if (!video) return;
             event.preventDefault();
@@ -4201,13 +4242,6 @@ export default function Editor() {
               AI tools
             </span>
           ) : null}
-
-          {busy ? (
-            <p className="cut__scanning">
-              <i aria-hidden="true" />
-            Reading the video for moments and captions…
-            </p>
-          ) : null}
         </div>
 
         <TransportBar
@@ -4275,6 +4309,12 @@ export default function Editor() {
         />
       </section>
 
+      {projectLoading ? (
+        <ProjectLoadingOverlay
+          title={projectName && projectName !== "Untitled" ? projectName : undefined}
+          message="Restoring your video, clips, and timeline..."
+        />
+      ) : null}
       {projectDialog ? (
         <EditorProjectDialog
           kind={projectDialog}
