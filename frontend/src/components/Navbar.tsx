@@ -9,6 +9,7 @@ import {
   ChartLine,
   ChevronRight,
   Clapperboard,
+  Compass,
   House,
   LogOut,
   Settings,
@@ -171,6 +172,23 @@ function NavbarContent() {
                 <User aria-hidden="true" />
                 View profile
               </Link>
+              <button
+                type="button"
+                role="menuitem"
+                className="side__menu-item"
+                onClick={() => {
+                  setMenuOpen(false);
+                  setOpen(false);
+                  if (pathname === "/home") {
+                    window.dispatchEvent(new CustomEvent("encore:open-tour"));
+                  } else {
+                    router.push("/home?tour=1");
+                  }
+                }}
+              >
+                <Compass aria-hidden="true" />
+                Interactive tour
+              </button>
               <button
                 type="button"
                 role="menuitem"

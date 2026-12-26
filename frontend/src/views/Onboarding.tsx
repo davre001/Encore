@@ -1,34 +1,20 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
+import CreatorOnboarding, {
+  type CreatorOnboardingResult,
+} from "@/components/ui/cue-pixel-perfect-shop-onboarding";
 import { useAuth } from "@/context/AuthContext";
-import Reveal from "@/components/motion/Reveal";
 import * as api from "@/api/client";
-import type { ExperienceLevel } from "@/types";
-
-const EXPERIENCE_OPTIONS: { id: ExperienceLevel; label: string }[] = [
-  { id: "new", label: "New" },
-  { id: "intermediate", label: "Intermediate" },
-  { id: "expert", label: "Expert" },
-];
 
 export default function Onboarding() {
   const router = useRouter();
   const { user, updateUser } = useAuth();
-  const [name, setName] = useState("");
-  const [handle, setHandle] = useState("");
-  const [niche, setNiche] = useState("");
-  const [bio, setBio] = useState("");
-  const [experienceLevel, setExperienceLevel] = useState<ExperienceLevel>("new");
-  const [subscriberCount, setSubscriberCount] = useState("");
-  const [nameEdited, setNameEdited] = useState(false);
-  const [subsEdited, setSubsEdited] = useState(false);
-  const [autofilledFromYt, setAutofilledFromYt] = useState(false);
-  const [subsFromYt, setSubsFromYt] = useState(false);
+  const [ytName, setYtName] = useState<string | null>(null);
+  const [ytSubs, setYtSubs] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const initializedRef = useRef(false);
 
   useEffect(() => {
     if (user?.onboarded) {
@@ -37,33 +23,16 @@ export default function Onboarding() {
   }, [user?.onboarded, router]);
 
   useEffect(() => {
-    if (!user || initializedRef.current) return;
-    initializedRef.current = true;
-    setName(user.name ?? "");
-    setHandle(user.handle ?? "");
-    setNiche(user.niche ?? "");
-    setBio(user.bio ?? "");
-    if (user.experienceLevel) setExperienceLevel(user.experienceLevel);
-    if (typeof user.subscriberCount === "number" && user.subscriberCount > 0) {
-      setSubscriberCount(String(user.subscriberCount));
-    }
-  }, [user]);
-
-  useEffect(() => {
-    if (!user) return;
+    if (!user || user.onboarded) return;
     let cancelled = false;
     api
       .getYouTubeStatus()
       .then((status) => {
         if (cancelled) return;
-        const ytName = status?.channelTitle?.trim();
-        if (ytName && !nameEdited) {
-          setName(ytName);
-          setAutofilledFromYt(true);
-        }
-        if (typeof status?.subscriberCount === "number" && !subsEdited) {
-          setSubscriberCount(String(status.subscriberCount));
-          setSubsFromYt(true);
+        const title = status?.channelTitle?.trim();
+        if (title) setYtName(title);
+        if (typeof status?.subscriberCount === "number") {
+          setYtSubs(status.subscriberCount);
         }
       })
       .catch(() => {
@@ -72,26 +41,56 @@ export default function Onboarding() {
     return () => {
       cancelled = true;
     };
-  }, [user, nameEdited, subsEdited]);
+  }, [user]);
+
+  const defaultValues = useMemo(() => {
+    if (!user) return undefined;
+    const savedNiches = user.niche
+      ? user.niche
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [];
+    return {
+      name: ytName ?? user.name ?? "",
+      handle: user.handle ?? "",
+      niches: savedNiches.length > 0 ? savedNiches : undefined,
+      bio: user.bio ?? "",
+      experienceLevel: user.experienceLevel ?? "new",
+      subscriberCount: ytSubs ?? user.subscriberCount ?? 0,
+    };
+  }, [user, ytName, ytSubs]);
 
   if (!user || user.onboarded) return null;
 
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
+  async function handleComplete(result: CreatorOnboardingResult) {
     setError(null);
     setSaving(true);
-    const parsedSubs = Math.max(0, Number.parseInt(subscriberCount.trim() || "0", 10) || 0);
+    const niche =
+      result.niches.length > 0
+        ? result.niches.join(", ")
+        : result.formats.join(", ");
     const payload = {
-      name: name.trim() || user?.name || "Creator",
-      handle: handle.trim(),
-      niche: niche.trim(),
-      bio: bio.trim(),
-      experienceLevel,
-      subscriberCount: parsedSubs,
+      name: result.name || user?.name || "Creator",
+      handle: result.handle,
+      niche,
+      bio: result.bio,
+      experienceLevel: result.experienceLevel,
+      subscriberCount: result.subscriberCount,
       onboarded: true,
     };
+
     try {
       const updated = await api.updateProfile(payload);
+      if (result.pinnedHooks.length > 0) {
+        void api
+          .addMindMemory({
+            category: "hook_preference",
+            key: "onboarding_hooks",
+            content: `Preferred starter hooks: ${result.pinnedHooks.join(", ")}. Formats: ${result.formats.join(", ")}. Weekly Shorts goal: ${result.weeklyGoal}/wk.`,
+          })
+          .catch(() => {});
+      }
       updateUser({
         name: updated.name,
         handle: updated.handle ?? payload.handle,
@@ -101,10 +100,10 @@ export default function Onboarding() {
         subscriberCount: updated.subscriberCount ?? payload.subscriberCount,
         onboarded: true,
       });
-      router.replace("/home");
+      router.replace("/home?tour=1");
     } catch {
       updateUser(payload);
-      router.replace("/home");
+      router.replace("/home?tour=1");
     } finally {
       setSaving(false);
     }
@@ -118,133 +117,22 @@ export default function Onboarding() {
   }
 
   return (
-    <main className="profile">
-      <Reveal as="header" className="profile__head">
-        <h1>Welcome to Encore</h1>
-        <p>
-          Tell us about your channel and experience so Encore can grade your
-          Shorts fairly as hit, mid, or flop.
-        </p>
-      </Reveal>
-
-      <Reveal as="section" className="panel profile__form" style={{ maxWidth: "42rem" }}>
-        <form onSubmit={handleSubmit}>
-          <div className="profile__fields">
-            <div className="field">
-              <label htmlFor="onb-name">Name</label>
-              <input
-                id="onb-name"
-                value={name}
-                placeholder="Your creator or channel name"
-                onChange={(e) => {
-                  setNameEdited(true);
-                  setAutofilledFromYt(false);
-                  setName(e.target.value);
-                }}
-              />
-              {autofilledFromYt ? (
-                <span style={{ fontSize: "0.78rem", color: "var(--mute)" }}>
-                  Autofilled from your YouTube channel
-                </span>
-              ) : null}
-            </div>
-
-            <div className="field">
-              <label htmlFor="onb-handle">Username</label>
-              <input
-                id="onb-handle"
-                placeholder="@yourname"
-                value={handle}
-                onChange={(e) => setHandle(e.target.value)}
-              />
-            </div>
-
-            <div className="field field--full">
-              <label>Content creation experience</label>
-              <div className="hist__filters" role="radiogroup" aria-label="Experience level">
-                {EXPERIENCE_OPTIONS.map((option) => (
-                  <button
-                    key={option.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={experienceLevel === option.id}
-                    className={experienceLevel === option.id ? "chip is-on" : "chip"}
-                    onClick={() => setExperienceLevel(option.id)}
-                  >
-                    {option.label}
-                  </button>
-                ))}
-              </div>
-              <span style={{ fontSize: "0.78rem", color: "var(--mute)" }}>
-                Used with your subscriber count to calibrate hit, mid, and flop targets.
-              </span>
-            </div>
-
-            <div className="field">
-              <label htmlFor="onb-subs">YouTube subscribers</label>
-              <input
-                id="onb-subs"
-                type="number"
-                min={0}
-                inputMode="numeric"
-                placeholder="0"
-                value={subscriberCount}
-                onChange={(e) => {
-                  setSubsEdited(true);
-                  setSubsFromYt(false);
-                  setSubscriberCount(e.target.value);
-                }}
-              />
-              {subsFromYt ? (
-                <span style={{ fontSize: "0.78rem", color: "var(--mute)" }}>
-                  Fetched from your YouTube channel
-                </span>
-              ) : null}
-            </div>
-
-            <div className="field">
-              <label htmlFor="onb-niche">Niche</label>
-              <input
-                id="onb-niche"
-                placeholder="Tech reviews, study vlogs, gaming, comedy…"
-                value={niche}
-                onChange={(e) => setNiche(e.target.value)}
-              />
-            </div>
-
-            <div className="field field--full">
-              <label htmlFor="onb-bio">Bio</label>
-              <textarea
-                id="onb-bio"
-                rows={4}
-                placeholder="A line or two about what you make and who you make it for."
-                value={bio}
-                onChange={(e) => setBio(e.target.value)}
-              />
-            </div>
-          </div>
-
-          {error ? (
-            <p style={{ marginTop: "0.75rem", fontSize: "0.85rem", color: "#ef4444" }}>
-              {error}
-            </p>
-          ) : null}
-
-          <div className="profile__actions" style={{ marginTop: "1.25rem" }}>
-            <button type="submit" className="btn btn--primary" disabled={saving}>
-              {saving ? "Saving..." : "Continue to Encore"}
-            </button>
-            <button
-              type="button"
-              className="btn btn--ghost-solid"
-              disabled={saving}
-              onClick={handleSkip}
-            >
-              Skip for now
-            </button>
-          </div>
-        </form>
-      </Reveal>
+    <main
+      className="flex min-h-screen w-full items-center justify-center bg-[#050505] px-4 py-10"
+      style={{
+        backgroundImage:
+          "radial-gradient(55% 45% at 50% 0%, rgba(252, 120, 25, 0.14), transparent 70%)",
+      }}
+    >
+      <CreatorOnboarding
+        defaultValues={defaultValues}
+        autofilledFromYt={Boolean(ytName)}
+        subsFromYt={ytSubs !== null}
+        saving={saving}
+        error={error}
+        onComplete={handleComplete}
+        onSkip={handleSkip}
+      />
     </main>
   );
 }

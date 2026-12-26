@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { Check, ChevronDown, ChevronUp, CircleAlert, Clock, Film, Minus, TrendingUp } from "lucide-react";
+import { Check, ChevronDown, ChevronUp, CircleAlert, Clock, Compass, Film, Minus, TrendingUp } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { loadAnalytics, readCachedAnalytics } from "@/lib/analyticsCache";
+import InteractiveWalkthrough, { walkthroughStorageKey } from "@/components/InteractiveWalkthrough";
 import AnalyticsBarChart from "@/components/charts/AnalyticsBarChart";
 import VerdictDonut from "@/components/charts/VerdictDonut";
 import Reveal from "@/components/motion/Reveal";
@@ -68,6 +69,28 @@ export default function Home() {
   const [analytics, setAnalytics] = useState<AnalyticsData>(
     () => readCachedAnalytics(user?.id) ?? EMPTY_ANALYTICS,
   );
+  const [tourOpen, setTourOpen] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("tour") === "1") {
+      setTourOpen(true);
+      window.history.replaceState({}, "", "/home");
+    }
+    const onOpenTour = () => setTourOpen(true);
+    window.addEventListener("encore:open-tour", onOpenTour);
+    return () => window.removeEventListener("encore:open-tour", onOpenTour);
+  }, []);
+
+  const handleCloseTour = useCallback(() => {
+    try {
+      window.localStorage.setItem(walkthroughStorageKey(user?.id), "1");
+    } catch {
+      /* ignore storage errors */
+    }
+    setTourOpen(false);
+  }, [user?.id]);
 
   useEffect(() => {
     const cached = loadProjects();
@@ -189,49 +212,63 @@ export default function Home() {
               : "No published posts yet. Drop a long take in the editor to start creating cuts."}
           </p>
         </div>
-        <Link href="/editor" className="btn btn--primary">
-          Open editor
-        </Link>
+        <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", flexWrap: "wrap" }}>
+          <button
+            type="button"
+            className="btn btn--ghost"
+            onClick={() => setTourOpen(true)}
+          >
+            <Compass size={16} aria-hidden="true" />
+            Tour
+          </button>
+          <Link href="/editor" className="btn btn--primary" data-tour="home-editor-cta">
+            Open editor
+          </Link>
+        </div>
       </Reveal>
 
-      <Stagger className="kpis" stagger={0.04} inView={false}>
-        {cards.map((card) => (
-          <StaggerItem as="article" key={card.label} className="kpis__cell">
-            <span className="kpis__label">{card.label}</span>
-            <div className="kpis__value">
-              <CountUp value={card.value} suffix={card.suffix} />
-            </div>
-            <div
-              className={`kpis__delta${
-                card.delta.dir ? ` is-${card.delta.dir}` : ""
-              }`}
-            >
-              {card.delta.dir === "up" ? <ChevronUp aria-hidden="true" /> : null}
-              {card.delta.dir === "down" ? (
-                <ChevronDown aria-hidden="true" />
-              ) : null}
-              <span>{card.delta.text}</span>
-            </div>
-          </StaggerItem>
-        ))}
-      </Stagger>
+      <div data-tour="home-kpis">
+        <Stagger className="kpis" stagger={0.04} inView={false}>
+          {cards.map((card) => (
+            <StaggerItem as="article" key={card.label} className="kpis__cell">
+              <span className="kpis__label">{card.label}</span>
+              <div className="kpis__value">
+                <CountUp value={card.value} suffix={card.suffix} />
+              </div>
+              <div
+                className={`kpis__delta${
+                  card.delta.dir ? ` is-${card.delta.dir}` : ""
+                }`}
+              >
+                {card.delta.dir === "up" ? <ChevronUp aria-hidden="true" /> : null}
+                {card.delta.dir === "down" ? (
+                  <ChevronDown aria-hidden="true" />
+                ) : null}
+                <span>{card.delta.text}</span>
+              </div>
+            </StaggerItem>
+          ))}
+        </Stagger>
+      </div>
 
       <div className="dash__row dash__row--wide">
-        <AnalyticsBarChart
-          posts={posts}
-          range="week"
-          title="Views this week"
-          description="YouTube views from the last 7 days, against your median."
-          height={270}
-          className="h-full"
-          headerAction={
-            <span className="trend trend--up">
-              <TrendingUp aria-hidden="true" /> {aboveShare}%
-            </span>
-          }
-        />
+        <div data-tour="home-views-chart" className="h-full">
+          <AnalyticsBarChart
+            posts={posts}
+            range="week"
+            title="Views this week"
+            description="YouTube views from the last 7 days, against your median."
+            height={270}
+            className="h-full"
+            headerAction={
+              <span className="trend trend--up">
+                <TrendingUp aria-hidden="true" /> {aboveShare}%
+              </span>
+            }
+          />
+        </div>
 
-        <section className="panel dash__verdict-panel">
+        <section className="panel dash__verdict-panel" data-tour="home-verdict">
           <div className="panel__head">
             <div className="panel__heading">
               <div className="panel__titlerow">
@@ -259,7 +296,7 @@ export default function Home() {
         </section>
       </div>
 
-      <section className="panel">
+      <section className="panel" data-tour="home-recent">
         <div className="panel__head">
           <h2 className="panel__title">Recent activity</h2>
           <Link href="/history" className="panel__meta">
@@ -302,6 +339,12 @@ export default function Home() {
           )}
         </div>
       </section>
+
+      <InteractiveWalkthrough
+        open={tourOpen}
+        onClose={handleCloseTour}
+        userId={user?.id}
+      />
     </main>
   );
 }
