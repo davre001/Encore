@@ -284,6 +284,8 @@ export type FlopDiagnosis = {
 export type SessionItem = {
   id: string;
   device: string;
+  deviceType: "desktop" | "mobile" | "tablet";
+  location: string;
   ip: string;
   createdAt: number;
   lastActiveAt: number;

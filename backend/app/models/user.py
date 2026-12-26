@@ -28,6 +28,7 @@ class User(Base):
     deactivation_reason = Column(Text, nullable=True)
     review_window_hours = Column(Integer, nullable=True)
     last_review_email_at = Column(BigInteger, nullable=True)
+    sessions_revoked_before = Column(BigInteger, nullable=True)
 
     def check_password(self, password: str) -> bool:
         """Check plain password against stored hash."""
@@ -191,4 +192,24 @@ class Notification(Base):
     @classmethod
     def new_id(cls) -> str:
         return f"ntf_{uuid.uuid4().hex[:10]}"
+
+
+class UserSession(Base):
+    __tablename__ = "user_sessions"
+
+    id = Column(String, primary_key=True, index=True)
+    user_id = Column(String, nullable=False, index=True)
+    device = Column(String, nullable=False, default="Web browser")
+    device_type = Column(String, nullable=False, default="desktop")
+    fingerprint = Column(String, nullable=True, index=True)
+    user_agent = Column(Text, nullable=True)
+    ip = Column(String, nullable=False, default="Unknown")
+    location = Column(String, nullable=False, default="Unknown location")
+    created_at = Column(BigInteger, nullable=False, default=lambda: int(time.time() * 1000))
+    last_active_at = Column(BigInteger, nullable=False, default=lambda: int(time.time() * 1000))
+    revoked = Column(Boolean, nullable=False, default=False)
+
+    @classmethod
+    def new_id(cls) -> str:
+        return f"sess_{uuid.uuid4().hex[:10]}"
 

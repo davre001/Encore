@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
-import { Download, FileUp, Laptop, LogOut } from "lucide-react";
+import { Download, FileUp, Laptop, LogOut, MapPin, Smartphone, Tablet } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import Reveal from "@/components/motion/Reveal";
 import { Stagger, StaggerItem } from "@/components/motion/Stagger";
@@ -40,6 +41,17 @@ function badgeStyle(tone: keyof typeof BADGE_TONES) {
   };
 }
 
+function SessionDeviceIcon({ type }: { type: SessionItem["deviceType"] }) {
+  if (type === "mobile") return <Smartphone size={16} aria-hidden="true" />;
+  if (type === "tablet") return <Tablet size={16} aria-hidden="true" />;
+  return <Laptop size={16} aria-hidden="true" />;
+}
+
+function formatLastActive(ts: number): string {
+  if (Date.now() - ts < 2 * 60 * 1000) return "Active now";
+  return `Active ${formatWhen(ts)}`;
+}
+
 export default function Settings() {
   const { user, signOut } = useAuth();
   const router = useRouter();
@@ -58,11 +70,30 @@ export default function Settings() {
   const [exportingData, setExportingData] = useState(false);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [sessionsList, setSessionsList] = useState<SessionItem[]>([]);
+  const [sessionsLoaded, setSessionsLoaded] = useState(false);
   const [sessionsBusy, setSessionsBusy] = useState(false);
+  const [signOutAllConfirmOpen, setSignOutAllConfirmOpen] = useState(false);
+  const [mounted, setMounted] = useState(false);
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
   const [youtubeStatus, setYoutubeStatus] = useState<YouTubeStatus | null>(null);
   const [youtubeBusy, setYoutubeBusy] = useState(false);
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+
+  const refreshSessions = useCallback(() => {
+    api
+      .listSessions()
+      .then((rows) => {
+        if (Array.isArray(rows)) setSessionsList(rows);
+      })
+      .catch(() => {})
+      .finally(() => {
+        setSessionsLoaded(true);
+      });
+  }, []);
 
   useEffect(() => {
     const local = loadSettings();
@@ -117,14 +148,34 @@ export default function Settings() {
         }));
       })
       .catch(() => {});
-
-    api
-      .listSessions()
-      .then((rows) => {
-        if (Array.isArray(rows)) setSessionsList(rows);
-      })
-      .catch(() => {});
   }, [user]);
+
+  useEffect(() => {
+    refreshSessions();
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === "visible") refreshSessions();
+    }, 15_000);
+    const onFocus = () => refreshSessions();
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") refreshSessions();
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [user?.id, refreshSessions]);
+
+  useEffect(() => {
+    if (!signOutAllConfirmOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSignOutAllConfirmOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [signOutAllConfirmOpen]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -277,6 +328,7 @@ export default function Settings() {
   }
 
   async function handleSignOutAllDevices() {
+    setSignOutAllConfirmOpen(false);
     setSessionsBusy(true);
     try {
       await api.signOutAllDevices();
@@ -577,38 +629,41 @@ export default function Settings() {
                 className="btn btn--danger btn--small"
                 style={{ display: "inline-flex", alignItems: "center", gap: "0.35rem" }}
                 disabled={sessionsBusy}
-                onClick={handleSignOutAllDevices}
+                onClick={() => setSignOutAllConfirmOpen(true)}
               >
                 <LogOut size={14} aria-hidden="true" />
                 Sign out of all devices
               </button>
             </div>
 
-            {sessionsList.length === 0 ? (
+            {!sessionsLoaded && sessionsList.length === 0 ? (
               <p className="panel__empty">Loading active sessions...</p>
+            ) : sessionsList.length === 0 ? (
+              <p className="panel__empty">No active sessions found.</p>
             ) : (
-              <div style={{ display: "flex", flexDirection: "column", gap: "0.55rem" }}>
+              <div className="session-list">
                 {sessionsList.map((sess) => (
-                  <div
-                    key={sess.id}
-                    className="toggle-row"
-                    style={{
-                      padding: "0.65rem 0.75rem",
-                      borderRadius: "10px",
-                      border: "1px solid var(--line)",
-                    }}
-                  >
-                    <div style={{ display: "flex", alignItems: "center", gap: "0.65rem" }}>
-                      <Laptop size={16} aria-hidden="true" style={{ color: "var(--mute)" }} />
-                      <div>
-                        <strong style={{ display: "inline-flex", alignItems: "center", gap: "0.45rem" }}>
+                  <div key={sess.id} className="session-row">
+                    <div className="session-row__main">
+                      <span className="session-row__icon">
+                        <SessionDeviceIcon type={sess.deviceType} />
+                      </span>
+                      <div className="session-row__info">
+                        <strong className="session-row__title">
                           {sess.device}
                           {sess.current ? (
                             <span style={badgeStyle("ok")}>This device</span>
                           ) : null}
                         </strong>
-                        <p style={{ fontSize: "0.8rem", color: "var(--mute)", marginTop: "0.15rem" }}>
-                          IP {sess.ip} · Active {formatWhen(sess.lastActiveAt)}
+                        <p className="session-row__meta">
+                          <span className="session-row__loc">
+                            <MapPin size={12} aria-hidden="true" />
+                            {sess.location || "Unknown location"}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>IP {sess.ip}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{formatLastActive(sess.lastActiveAt)}</span>
                         </p>
                       </div>
                     </div>
@@ -652,6 +707,60 @@ export default function Settings() {
           ) : null}
         </AnimatePresence>
       </div>
+
+      {mounted
+        ? createPortal(
+            <AnimatePresence>
+              {signOutAllConfirmOpen ? (
+                <motion.div
+                  key="settings-signout-all-modal"
+                  className="profile__modal-backdrop profile__modal-backdrop--solid"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.16, ease: EASE }}
+                  onClick={() => setSignOutAllConfirmOpen(false)}
+                >
+                  <motion.div
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby="settings-signout-all-title"
+                    className="profile__modal profile__modal--solid"
+                    initial={{ opacity: 0, scale: 0.97, y: 8 }}
+                    animate={{ opacity: 1, scale: 1, y: 0 }}
+                    exit={{ opacity: 0, scale: 0.97, y: 6 }}
+                    transition={{ duration: 0.18, ease: EASE }}
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <h3 id="settings-signout-all-title">Sign out of all devices?</h3>
+                    <p>
+                      This will end every active session on your account, including this device.
+                      You will need to sign in again everywhere.
+                    </p>
+                    <div className="profile__modal-actions">
+                      <button
+                        type="button"
+                        className="btn btn--ghost profile__compact-btn"
+                        onClick={() => setSignOutAllConfirmOpen(false)}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn--primary profile__compact-btn"
+                        disabled={sessionsBusy}
+                        onClick={handleSignOutAllDevices}
+                      >
+                        Sign out all
+                      </button>
+                    </div>
+                  </motion.div>
+                </motion.div>
+              ) : null}
+            </AnimatePresence>,
+            document.body,
+          )
+        : null}
     </main>
   );
 }

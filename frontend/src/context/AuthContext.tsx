@@ -155,6 +155,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener("encore:session-expired", onExpired);
   }, [expireForInactivity]);
 
+  // Re-check session status when returning to a tab/window (throttled to 15s)
+  // so remote sign-outs from another device take effect promptly.
+  useEffect(() => {
+    if (!user || sessionExpired) return;
+    let lastCheckedAt = Date.now();
+    const verifyActiveSession = () => {
+      const now = Date.now();
+      if (now - lastCheckedAt < 15_000) return;
+      lastCheckedAt = now;
+      api.checkSession().catch(() => {
+        /* 401 dispatches encore:session-expired inside handleResponse */
+      });
+    };
+    const onFocus = () => verifyActiveSession();
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") verifyActiveSession();
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [user, sessionExpired]);
+
   // Sliding inactivity timer — expires the session after idleTimeoutMs without interaction
   useEffect(() => {
     if (!user || sessionExpired) return;

@@ -72,10 +72,10 @@ _GITHUB_HANDOFFS: dict[str, tuple[float, dict]] = {}
 
 
 def _client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-    if forwarded:
-        return forwarded
-    return request.client.host if request.client else "Unknown"
+    return sessions.extract_client_ip(
+        request.headers,
+        request.client.host if request.client else None,
+    )
 
 
 def _set_session_cookie(response: Response | None, token: str) -> None:
@@ -93,14 +93,19 @@ def _set_session_cookie(response: Response | None, token: str) -> None:
     )
 
 
-def _notify_unrecognized_device(user: User, device: str, ip: str) -> None:
+def _notify_unrecognized_device(user: User, device: str, ip: str, location: str = "") -> None:
     when_label = datetime.now(timezone.utc).strftime("%b %d, %Y at %H:%M UTC")
     settings_url = f"{FRONTEND_ORIGIN.rstrip('/')}/settings"
+    loc_clean = (location or "").strip()
+    if loc_clean and loc_clean not in ("Unknown", "Unknown location"):
+        body = f"Signed in from {device} in {loc_clean} ({ip}) on {when_label}."
+    else:
+        body = f"Signed in from {device} ({ip}) on {when_label}."
     notifications_service.create_notification(
         user.id,
         kind="security_login",
         title="New sign-in detected",
-        body=f"Signed in from {device} ({ip}) on {when_label}.",
+        body=body,
         href="/settings",
     )
     threading.Thread(
@@ -214,10 +219,16 @@ def _auth_response(
             user.id,
             user_agent=request.headers.get("user-agent"),
             ip=ip,
+            headers=request.headers,
         )
         sid = sess["id"]
         if is_new_device and user.email:
-            _notify_unrecognized_device(user, sess["device"], ip)
+            _notify_unrecognized_device(
+                user,
+                sess["device"],
+                sess["ip"],
+                sess.get("location", ""),
+            )
 
     token = create_access_token(user.id, session_id=sid)
     _set_session_cookie(response, token)
@@ -783,18 +794,32 @@ def list_user_sessions(
     """List active devices where this user is currently signed in."""
     user_id = str(claims["sub"])
     current_sid = claims.get("sid")
-    rows = sessions.list_sessions(user_id, current_sid=current_sid)
+    rows = sessions.list_sessions(
+        user_id,
+        current_sid=current_sid,
+        current_headers=request.headers,
+    )
     # If the user signed in before session tracking was enabled (legacy JWT
     # without a `sid`), include their current browser so they see this device.
     if not any(r["current"] for r in rows):
         now_ms = int(time.time() * 1000)
         iat_ms = int(claims.get("iat") or 0) * 1000 or now_ms
+        device_label, device_type = sessions.parse_device_info(
+            request.headers.get("user-agent"),
+            request.headers,
+        )
+        location, display_ip = sessions.resolve_location(
+            _client_ip(request),
+            request.headers,
+        )
         rows.insert(
             0,
             {
                 "id": "current",
-                "device": sessions.parse_device(request.headers.get("user-agent")),
-                "ip": _client_ip(request),
+                "device": device_label,
+                "deviceType": device_type,
+                "location": location,
+                "ip": display_ip,
                 "createdAt": iat_ms,
                 "lastActiveAt": now_ms,
                 "current": True,
@@ -806,23 +831,31 @@ def list_user_sessions(
 @router.delete("/sessions/{session_id}", response_model=MessageResponse)
 def revoke_user_session(
     session_id: str,
-    user_id: str = Depends(get_user_id),
+    response: Response,
+    claims: dict = Depends(get_auth_claims),
 ) -> MessageResponse:
     """Sign out a specific device session."""
+    user_id = str(claims["sub"])
+    current_sid = str(claims.get("sid") or "")
     if session_id == "current":
         sessions.revoke_all_sessions(user_id)
+        response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
         return MessageResponse(message="Signed out of this device.")
     if not sessions.revoke_session(user_id, session_id):
         raise HTTPException(status_code=404, detail="Session not found.")
+    if current_sid and session_id == current_sid:
+        response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
     return MessageResponse(message="Device signed out.")
 
 
 @router.post("/sessions/sign-out-all", response_model=MessageResponse)
 def sign_out_all_devices(
+    response: Response,
     user_id: str = Depends(get_user_id),
 ) -> MessageResponse:
     """Revoke every active session for this user across all devices."""
     sessions.revoke_all_sessions(user_id)
+    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
     return MessageResponse(message="Signed out of all devices.")
 
 

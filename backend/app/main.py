@@ -20,7 +20,7 @@ from .config import CORS_ORIGINS, capabilities
 from . import storage
 from .db import init_db
 from .services.email import resend_configured, smtp_configured
-from .services import review_mailer
+from .services import review_mailer, sessions
 from .routes import (
     analytics,
     auth,
@@ -44,6 +44,10 @@ async def lifespan(_app: FastAPI):
 
     storage.ensure_dirs()
     init_db()
+    try:
+        sessions.migrate_legacy_json_sessions()
+    except Exception:
+        pass
     try:
         auth.purge_expired_deactivated_accounts()
     except Exception:

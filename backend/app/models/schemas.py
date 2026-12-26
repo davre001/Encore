@@ -479,6 +479,8 @@ class FlopDiagnosisResponse(CamelModel):
 class SessionItem(CamelModel):
     id: str
     device: str
+    device_type: Literal["desktop", "mobile", "tablet"] = "desktop"
+    location: str = "Unknown location"
     ip: str
     created_at: int
     last_active_at: int
