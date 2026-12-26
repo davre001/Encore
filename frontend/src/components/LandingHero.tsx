@@ -107,14 +107,14 @@ export default function LandingHero() {
         edgeFade={14}
         backdrop
         backdropShape="oval"
-        backdropWidth={58}
-        backdropHeight={68}
+        backdropWidth={66}
+        backdropHeight={74}
         backdropSoftness={26}
         backdropOpacity={88}
         backdropBlur={14}
         background="#050304"
         backdropColor="#050304"
-        contentWidth={700}
+        contentWidth={840}
         headline="Turn long takes into Shorts that land."
       >
         <div className="flex flex-col items-center gap-6 px-2 text-center">
@@ -122,7 +122,7 @@ export default function LandingHero() {
             Turn long takes into Shorts that land.
           </h1>
 
-          <p className="landing-hero__lede mx-auto max-w-2xl text-white/80">
+          <p className="landing-hero__lede mx-auto max-w-[806px] text-white/80">
             Drop a raw podcast, stream, or vlog. Encore detects the standout
             moments,
             <br className="hidden sm:inline" /> builds word-synced captions, posts

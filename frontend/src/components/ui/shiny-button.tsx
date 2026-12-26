@@ -41,6 +41,7 @@ export interface ShinyButtonProps {
   insetColor?: string;
   fontWeight?: number;
   fontSize?: string;
+  padding?: string;
   outerBorderColor?: string;
   backdropBlur?: number;
   sweepDuration?: number;
@@ -64,6 +65,7 @@ export function ShinyButton({
   insetColor = "#1a1818",
   fontWeight = 500,
   fontSize = "1.125rem",
+  padding = "1.25rem 2.5rem",
   outerBorderColor,
   backdropBlur = 0,
   sweepDuration = 3,
@@ -116,7 +118,7 @@ export function ShinyButton({
       overflow: hidden;
       cursor: pointer;
       outline-offset: 4px;
-      padding: 1.25rem 2.5rem;
+      padding: ${padding};
       font-size: ${fontSize};
       line-height: 1.2;
       font-weight: ${fontWeight};

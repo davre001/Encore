@@ -33,7 +33,9 @@ export default function StartProjectButton({
       shineColor="#e07a38"
       insetColor="#0a0a0a"
       fontWeight={300}
-      fontSize="0.84375rem"
+      fontSize="1.114rem"
+      padding="1.5rem 3rem"
+      cornerRadius={38}
       outerBorderColor="rgba(255, 255, 255, 0.5)"
       backdropBlur={20}
       showSpeckle={false}
