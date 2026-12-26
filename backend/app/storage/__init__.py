@@ -335,6 +335,25 @@ def get_caption_job(clip_id: str) -> Optional[dict]:
     return rows[-1] if rows else None
 
 
+def save_project_progress(project_id: str, progress: dict) -> dict:
+    """Latest cross-device workflow progress for a project."""
+    record = {
+        "projectId": project_id,
+        "updatedAt": now_ms(),
+        **progress,
+    }
+    with _LOCK:
+        rows = [p for p in _read("project_progress") if p.get("projectId") != project_id]
+        rows.append(record)
+        _write("project_progress", rows)
+    return record
+
+
+def get_project_progress(project_id: str) -> Optional[dict]:
+    rows = _list_by("project_progress", "projectId", project_id)
+    return rows[-1] if rows else None
+
+
 # --- clips -----------------------------------------------------------------
 def save_clip(clip: dict) -> dict:
     return _insert("clips", clip)

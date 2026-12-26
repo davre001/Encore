@@ -20,6 +20,7 @@ export type TaskProgressProps = {
   completionTitle?: string;
   onDismiss?: () => void;
   modalContainer?: HTMLElement | null;
+  startMinimized?: boolean;
 };
 
 const BURNT_ORANGE_GRADIENT =
@@ -93,8 +94,9 @@ export default function TaskProgress({
   completionTitle,
   onDismiss,
   modalContainer,
+  startMinimized = false,
 }: TaskProgressProps) {
-  const [minimized, setMinimized] = useState(false);
+  const [minimized, setMinimized] = useState(Boolean(startMinimized));
   const [mounted, setMounted] = useState(false);
   const [isMobile, setIsMobile] = useState(false);
   const popupRef = useRef<HTMLElement | null>(null);
@@ -336,6 +338,7 @@ export function TaskProgressTracker({
   onPause,
   onResume,
   modalContainer,
+  startMinimized = false,
 }: TrackerProps) {
   const [task, setTask] = useState<(TaskProgressProps & { id: number }) | null>(null);
   const wasActive = useRef(false);
@@ -426,6 +429,7 @@ export function TaskProgressTracker({
       key={task.id}
       {...task}
       modalContainer={modalContainer}
+      startMinimized={startMinimized}
       onStop={onStop}
       onPause={onPause}
       onResume={onResume}

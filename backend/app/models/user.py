@@ -213,3 +213,19 @@ class UserSession(Base):
     def new_id(cls) -> str:
         return f"sess_{uuid.uuid4().hex[:10]}"
 
+
+class ProjectProgress(Base):
+    __tablename__ = "project_progress"
+
+    project_id = Column(String, primary_key=True, index=True)
+    user_id = Column(String, nullable=True, index=True)
+    active = Column(Boolean, nullable=False, default=False)
+    paused = Column(Boolean, nullable=False, default=False)
+    status = Column(String, nullable=False, default="idle")
+    kind = Column(String, nullable=True)
+    message = Column(Text, nullable=False, default="")
+    percent = Column(Integer, nullable=True)
+    error = Column(Text, nullable=True)
+    clip_id = Column(String, nullable=True)
+    updated_at = Column(BigInteger, nullable=False, default=lambda: int(time.time() * 1000))
+

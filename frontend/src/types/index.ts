@@ -240,6 +240,21 @@ export type ProjectState = {
   updatedAt: number;
 };
 
+export type ProjectProgressStatus = "idle" | "running" | "paused" | "success" | "error";
+
+export type ProjectProgress = {
+  projectId: string;
+  active: boolean;
+  paused: boolean;
+  status: ProjectProgressStatus;
+  kind?: string | null;
+  message: string;
+  percent?: number | null;
+  error?: string | null;
+  clipId?: string | null;
+  updatedAt: number;
+};
+
 export type MindMemory = {
   id: string;
   userId?: string | null;

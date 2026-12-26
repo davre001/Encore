@@ -40,6 +40,7 @@ import type {
   Message,
   Moment,
   PostCheck,
+  ProjectProgress,
   ProjectState,
   TakeSegment,
   Video,
@@ -553,6 +554,11 @@ export default function Editor() {
   const taskFailureRef = useRef<string | null>(null);
   const [actionStopped, setActionStopped] = useState(false);
   const stoppedActionRef = useRef(false);
+  const [startMinimizedOnRestore, setStartMinimizedOnRestore] = useState(false);
+  const [remoteProgress, setRemoteProgress] = useState<ProjectProgress | null>(null);
+  const localDriverRef = useRef(false);
+  const lastProgressSyncRef = useRef<{ sig: string; at: number }>({ sig: "", at: 0 });
+  const remoteWasActiveRef = useRef(false);
   const rejoinAnalysisRef = useRef<string | null>(null);
   const autoResumeRef = useRef<string | null>(null);
 
@@ -698,6 +704,10 @@ export default function Editor() {
     const params = new URLSearchParams(window.location.search);
     const qProject = params.get("project");
     if (qProject) {
+      const navEntry = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
+      if (navEntry?.type === "reload") {
+        setStartMinimizedOnRestore(true);
+      }
       setProjectLoading(true);
       setProjectToOpen(qProject);
       return;
@@ -794,7 +804,7 @@ export default function Editor() {
               setSelectedClipId(foundClips[0]?.id ?? null);
               if (status) {
                 setAnalysisStatus(
-                  (foundMoments.length > 0 || foundClips.length > 0) && !status.done
+                  foundMoments.length > 0 && !status.done
                     ? completedAnalysisStatus(proj.videoId!, foundMoments.length)
                     : status,
                 );
@@ -808,6 +818,21 @@ export default function Editor() {
               setMediaUrl(null);
               setAnalysisStatus(null);
             });
+        }
+        const savedProgress = await api.getProjectProgress(proj.id).catch(() => null);
+        if (!mounted || token !== projectLoadToken.current) return;
+        if (savedProgress?.paused) {
+          stoppedActionRef.current = true;
+          setActionStopped(true);
+          setRemoteProgress(savedProgress);
+          remoteWasActiveRef.current = false;
+        } else if (savedProgress?.active) {
+          setRemoteProgress(savedProgress);
+          remoteWasActiveRef.current = true;
+          setResumedProject(false);
+        } else {
+          setRemoteProgress(savedProgress);
+          remoteWasActiveRef.current = false;
         }
         setSaveStatus("saved");
       })
@@ -1236,6 +1261,7 @@ export default function Editor() {
   /* ---- Take ---- */
 
   async function handleUpload(file: File) {
+    setStartMinimizedOnRestore(false);
     setResumedProject(false);
     sourceUnavailableRef.current = false;
     const importedName = stem(file.name) || "Untitled";
@@ -1426,6 +1452,7 @@ export default function Editor() {
     momentId: string,
     decision: "accept" | "reject",
   ) {
+    setStartMinimizedOnRestore(false);
     setResumedProject(false);
     try {
       const updated = await api.decideMoment(momentId, decision);
@@ -1763,6 +1790,7 @@ export default function Editor() {
   }
 
   async function handleGenerateCaptions(clipId: string, language: CaptionLanguage) {
+    setStartMinimizedOnRestore(false);
     setResumedProject(false);
     const clip = clips.find((item) => item.id === clipId);
     if (!clip) return;
@@ -2008,6 +2036,7 @@ export default function Editor() {
 
   async function reanalyzeTake() {
     if (!video?.id || busy) return;
+    setStartMinimizedOnRestore(false);
     setResumedProject(false);
     clearStoppedAction();
     setTool("moments");
@@ -2860,6 +2889,7 @@ export default function Editor() {
     }
   }
   async function handleExport(target: ExportTarget) {
+    setStartMinimizedOnRestore(false);
     setResumedProject(false);
     const clip = exportClip;
     if (!clip || exporting) return;
@@ -2884,7 +2914,7 @@ export default function Editor() {
     setExporting(null);
   }
 
-  async function stopCurrentAction() {
+  async function stopCurrentAction(syncRemote = true) {
     const activePublish = activePublishRef.current;
     stoppedActionRef.current = true;
     setActionStopped(true);
@@ -2907,6 +2937,27 @@ export default function Editor() {
     if (typeof window !== "undefined") {
       window.localStorage.setItem(stoppedActionKey(projectId), "1");
     }
+    const targetProjectId = projectIdRef.current ?? projectId;
+    if (syncRemote && targetProjectId) {
+      const pausedPercent =
+        analysisStatus && !analysisStatus.done && typeof analysisStatus.progress === "number"
+          ? analysisStatus.progress
+          : typeof actionProgress?.percent === "number"
+            ? actionProgress.percent
+            : remoteProgress?.percent ?? null;
+      void api
+        .updateProjectProgress(targetProjectId, {
+          active: false,
+          paused: true,
+          status: "paused",
+          kind: analysisStatus && !analysisStatus.done ? "analysis" : remoteProgress?.kind ?? "action",
+          message: "Paused",
+          percent: pausedPercent !== null && pausedPercent !== undefined ? Math.round(pausedPercent) : null,
+          error: null,
+        })
+        .then((saved) => setRemoteProgress(saved))
+        .catch(() => {});
+    }
   }
 
   function clearStoppedAction() {
@@ -2918,9 +2969,25 @@ export default function Editor() {
   }
 
   async function resumeCurrentAction() {
+    setStartMinimizedOnRestore(false);
     setResumedProject(false);
     clearStoppedAction();
     taskFailureRef.current = null;
+    const targetProjectId = projectIdRef.current ?? projectId;
+    if (targetProjectId) {
+      void api
+        .updateProjectProgress(targetProjectId, {
+          active: Boolean(video?.id),
+          paused: false,
+          status: video?.id ? "running" : "idle",
+          kind: remoteProgress?.kind ?? "analysis",
+          message: video?.id ? "Resuming..." : "",
+          percent: remoteProgress?.percent ?? null,
+          error: null,
+        })
+        .then((saved) => setRemoteProgress(saved))
+        .catch(() => {});
+    }
     if (!video?.id) {
       setAnalysisStatus(null);
       showStatus("Upload was paused before finishing. Drop your video again to restart.");
@@ -2958,6 +3025,148 @@ export default function Editor() {
       showStatus(taskFailureRef.current = errorText("Couldn't resume", err));
     }
   }
+
+  const localTaskActive = Boolean(
+    actionProgress || (analysisStatus && !analysisStatus.done) || busy || regeneratingMoments,
+  );
+  const localTaskMessage =
+    analysisStatus && !analysisStatus.done
+      ? analysisStatus.message || analysisStageLabel(analysisStatus.stage)
+      : actionProgress?.label || statusText || "Working on your project...";
+  const localTaskPercent =
+    analysisStatus && !analysisStatus.done ? analysisStatus.progress : actionProgress?.percent;
+  const localTaskError =
+    taskFailureRef.current || (analysisStatus?.stage === "error" ? analysisStatus.message : null);
+
+  // Push local workflow progress to the backend so other devices see the same state.
+  useEffect(() => {
+    const targetProjectId = projectIdRef.current ?? projectId;
+    if (!targetProjectId) return;
+
+    if (localTaskActive && !actionStopped) {
+      localDriverRef.current = true;
+      const pct =
+        typeof localTaskPercent === "number" && Number.isFinite(localTaskPercent)
+          ? Math.round(Math.max(0, Math.min(100, localTaskPercent)))
+          : null;
+      const kind =
+        activePublishRef.current
+          ? "publish"
+          : analysisStatus && !analysisStatus.done
+            ? "analysis"
+            : "action";
+      const sig = `run|${kind}|${localTaskMessage}|${pct ?? ""}`;
+      const now = Date.now();
+      const prev = lastProgressSyncRef.current;
+      if (prev.sig === sig) return;
+      if (prev.sig.startsWith("run|") && now - prev.at < 1200) return;
+      lastProgressSyncRef.current = { sig, at: now };
+      void api
+        .updateProjectProgress(targetProjectId, {
+          active: true,
+          paused: false,
+          status: "running",
+          kind,
+          message: localTaskMessage,
+          percent: pct,
+          error: null,
+          clipId: activePublishRef.current?.serverId ?? null,
+        })
+        .catch(() => {});
+    } else if (localDriverRef.current && !actionStopped) {
+      localDriverRef.current = false;
+      const hasError = Boolean(localTaskError);
+      const sig = hasError ? `err|${localTaskError}` : "ok";
+      lastProgressSyncRef.current = { sig, at: Date.now() };
+      void api
+        .updateProjectProgress(targetProjectId, {
+          active: false,
+          paused: false,
+          status: hasError ? "error" : "success",
+          kind: analysisStatus ? "analysis" : "action",
+          message: hasError ? (localTaskError ?? "Something went wrong.") : "All set",
+          percent: hasError ? null : 100,
+          error: hasError ? localTaskError : null,
+        })
+        .catch(() => {});
+    }
+  }, [
+    projectId,
+    localTaskActive,
+    localTaskMessage,
+    localTaskPercent,
+    localTaskError,
+    actionStopped,
+    analysisStatus,
+  ]);
+
+  // Poll project progress from the backend so other devices stay synchronized in real time.
+  useEffect(() => {
+    const targetProjectId = projectIdRef.current ?? projectId;
+    if (!targetProjectId) return;
+
+    let cancelled = false;
+    let timer = 0;
+
+    const poll = async () => {
+      if (cancelled) return;
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
+        const prog = await api.getProjectProgress(targetProjectId).catch(() => null);
+        if (!cancelled && prog) {
+          if (prog.paused && localTaskActive && !stoppedActionRef.current) {
+            void stopCurrentAction(false);
+          }
+          if (!localDriverRef.current) {
+            setRemoteProgress(prog);
+            if (prog.paused && !stoppedActionRef.current) {
+              stoppedActionRef.current = true;
+              setActionStopped(true);
+            } else if (!prog.paused && prog.active && stoppedActionRef.current) {
+              clearStoppedAction();
+            }
+            if (remoteWasActiveRef.current && !prog.active && !prog.paused) {
+              remoteWasActiveRef.current = false;
+              const refreshed = await api.getProject(targetProjectId).catch(() => null);
+              if (!cancelled && refreshed) {
+                if (refreshed.clips) {
+                  setClips(refreshed.clips);
+                  serverClipIds.current = new Set(refreshed.clips.map((c) => c.id));
+                }
+                if (refreshed.status) setProjectStatus(refreshed.status);
+                if (refreshed.postUrl) setProjectPostUrl(refreshed.postUrl);
+                if (refreshed.postId) setProjectPostId(refreshed.postId);
+                const vid = refreshed.videoId ?? video?.id;
+                if (vid) {
+                  const [freshMoments, freshClips] = await Promise.all([
+                    api.listMoments(vid).catch(() => null),
+                    api.listClips(vid).catch(() => null),
+                  ]);
+                  if (!cancelled) {
+                    if (freshMoments) setMoments(freshMoments);
+                    if (freshClips) {
+                      setClips(freshClips);
+                      serverClipIds.current = new Set(freshClips.map((c) => c.id));
+                    }
+                  }
+                }
+              }
+            }
+          }
+          remoteWasActiveRef.current = Boolean(prog.active);
+        }
+      }
+      if (!cancelled) {
+        const delay = localTaskActive || remoteWasActiveRef.current ? 2500 : 4500;
+        timer = window.setTimeout(() => void poll(), delay);
+      }
+    };
+
+    timer = window.setTimeout(() => void poll(), localTaskActive || remoteWasActiveRef.current ? 2500 : 4000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [projectId, localTaskActive, video?.id]);
 
   /* ---- Mind ---- */
 
@@ -3540,6 +3749,7 @@ export default function Editor() {
     void resumeWork();
   }, [video?.id, aiPermissionMode, busy, actionStopped, moments, clips]);
   async function handleSend(text: string) {
+    setStartMinimizedOnRestore(false);
     setResumedProject(false);
     let targetId = projectIdRef.current;
     if (!targetId) {
@@ -4000,18 +4210,24 @@ export default function Editor() {
         onTool={setTool}
         progress={(
           <TaskProgressTracker
-            active={!!(actionProgress || (analysisStatus && !analysisStatus.done) || busy || regeneratingMoments)}
-            stopped={actionStopped}
-            analysisRunning={!!analysisStatus && !analysisStatus.done}
-            analysisError={analysisStatus?.stage === "error" ? analysisStatus.message : null}
-            error={taskFailureRef.current}
+            active={localTaskActive || Boolean(remoteProgress?.active)}
+            stopped={actionStopped || Boolean(remoteProgress?.paused)}
+            paused={actionStopped || Boolean(remoteProgress?.paused)}
+            analysisRunning={Boolean((analysisStatus && !analysisStatus.done) || remoteProgress?.kind === "analysis")}
+            analysisError={analysisStatus?.stage === "error" ? analysisStatus.message : remoteProgress?.error ?? null}
+            error={taskFailureRef.current || (remoteProgress?.status === "error" ? remoteProgress.error ?? remoteProgress.message : null)}
             resetKey={projectToOpen ?? projectId ?? "new"}
             hideOnComplete={resumedProject}
             modalContainer={monitorEl}
-            message={analysisStatus && !analysisStatus.done
-              ? analysisStatus.message || analysisStageLabel(analysisStatus.stage)
-              : actionProgress?.label || statusText || "Preparing your task?"}
-            percent={analysisStatus && !analysisStatus.done ? analysisStatus.progress : actionProgress?.percent}
+            startMinimized={startMinimizedOnRestore}
+            message={localTaskActive
+              ? localTaskMessage
+              : remoteProgress?.message || statusText || "Working on your project..."}
+            percent={localTaskActive
+              ? localTaskPercent
+              : typeof remoteProgress?.percent === "number"
+                ? remoteProgress.percent
+                : undefined}
             onStop={() => void stopCurrentAction()}
             onPause={() => void stopCurrentAction()}
             onResume={() => void resumeCurrentAction()}

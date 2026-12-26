@@ -430,6 +430,25 @@ class ProjectResponse(CamelModel):
     updated_at: int
 
 
+ProjectProgressStatus = Literal["idle", "running", "paused", "success", "error"]
+
+
+class ProjectProgressUpdate(CamelModel):
+    active: bool = False
+    paused: bool = False
+    status: ProjectProgressStatus = "idle"
+    kind: Optional[str] = None
+    message: str = ""
+    percent: Optional[int] = Field(default=None, ge=0, le=100)
+    error: Optional[str] = None
+    clip_id: Optional[str] = None
+
+
+class ProjectProgressResponse(ProjectProgressUpdate):
+    project_id: str
+    updated_at: int
+
+
 # --- Mind & Memory schemas --------------------------------------------------
 class MindMemoryCreate(CamelModel):
     category: str = "general"

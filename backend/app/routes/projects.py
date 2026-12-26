@@ -10,11 +10,13 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from ..db import SessionLocal, get_db
 from ..dependencies import get_user_id
-from ..models.user import Project as DBProject
+from ..models.user import Project as DBProject, ProjectProgress as DBProjectProgress
 from ..models.schemas import (
     ProjectCreate,
     ProjectUpdate,
     ProjectResponse,
+    ProjectProgressUpdate,
+    ProjectProgressResponse,
     MessageResponse,
 )
 from .. import storage
@@ -408,3 +410,280 @@ def delete_project(
         raise HTTPException(status_code=404, detail="Project not found")
 
     return MessageResponse(message="Project deleted successfully")
+
+
+_SERVER_JOB_FRESH_MS = 15 * 60 * 1000
+_CLIENT_ACTION_FRESH_MS = 120 * 1000
+
+
+def _db_progress_to_dict(row: DBProjectProgress) -> dict:
+    return {
+        "projectId": row.project_id,
+        "userId": row.user_id,
+        "active": bool(row.active),
+        "paused": bool(row.paused),
+        "status": row.status or "idle",
+        "kind": row.kind,
+        "message": row.message or "",
+        "percent": row.percent,
+        "error": row.error,
+        "clipId": row.clip_id,
+        "updatedAt": int(row.updated_at or 0),
+    }
+
+
+def _read_project_progress_db(project_id: str, user_id: Optional[str]) -> Optional[dict]:
+    with SessionLocal() as db:
+        if db.get_bind().dialect.name == "postgresql":
+            db.execute(text("SET LOCAL statement_timeout = '5s'"))
+        query = db.query(DBProjectProgress).filter(DBProjectProgress.project_id == project_id)
+        if user_id:
+            query = query.filter(DBProjectProgress.user_id == user_id)
+        found = query.first()
+        return _db_progress_to_dict(found) if found else None
+
+
+def _resolve_live_project_progress(
+    project: ProjectResponse,
+    stored_progress: Optional[dict],
+) -> ProjectProgressResponse:
+    now = storage.now_ms()
+
+    # An explicit pause on any device wins across all devices.
+    if stored_progress and stored_progress.get("paused"):
+        return ProjectProgressResponse(
+            project_id=project.id,
+            active=False,
+            paused=True,
+            status="paused",
+            kind=stored_progress.get("kind"),
+            message=stored_progress.get("message") or "Paused",
+            percent=stored_progress.get("percent"),
+            error=stored_progress.get("error"),
+            clip_id=stored_progress.get("clipId"),
+            updated_at=int(stored_progress.get("updatedAt") or now),
+        )
+
+    clip_ids: list[str] = []
+    seen_clip_ids: set[str] = set()
+    for c in project.clips or []:
+        cid = getattr(c, "id", None)
+        if cid and cid not in seen_clip_ids:
+            seen_clip_ids.add(cid)
+            clip_ids.append(cid)
+    if project.video_id:
+        for row in storage.list_clips(project.video_id):
+            cid = row.get("id")
+            if cid and cid not in seen_clip_ids:
+                seen_clip_ids.add(cid)
+                clip_ids.append(cid)
+
+    # 1. Active publish job
+    for cid in clip_ids:
+        job = storage.get_publish_job(cid)
+        if job and not job.get("done"):
+            updated = int(job.get("updatedAt") or 0)
+            if now - updated <= _SERVER_JOB_FRESH_MS:
+                return ProjectProgressResponse(
+                    project_id=project.id,
+                    active=True,
+                    paused=False,
+                    status="running",
+                    kind="publish",
+                    message=job.get("message") or "Publishing to YouTube...",
+                    percent=job.get("progress"),
+                    error=None,
+                    clip_id=cid,
+                    updated_at=updated or now,
+                )
+
+    # 2. Active caption job
+    for cid in clip_ids:
+        job = storage.get_caption_job(cid)
+        if job and not job.get("done"):
+            updated = int(job.get("updatedAt") or 0)
+            if now - updated <= _SERVER_JOB_FRESH_MS:
+                return ProjectProgressResponse(
+                    project_id=project.id,
+                    active=True,
+                    paused=False,
+                    status="running",
+                    kind="caption",
+                    message=job.get("message") or "Generating captions...",
+                    percent=job.get("progress"),
+                    error=None,
+                    clip_id=cid,
+                    updated_at=updated or now,
+                )
+
+    # 3. Active video analysis job
+    if project.video_id:
+        status = storage.get_analysis_status(project.video_id)
+        if status and not status.get("done"):
+            updated = int(status.get("updatedAt") or 0)
+            if now - updated <= _SERVER_JOB_FRESH_MS:
+                return ProjectProgressResponse(
+                    project_id=project.id,
+                    active=True,
+                    paused=False,
+                    status="running",
+                    kind="analysis",
+                    message=status.get("message") or "Analyzing video...",
+                    percent=status.get("progress"),
+                    error=None,
+                    clip_id=None,
+                    updated_at=updated or now,
+                )
+
+    # 4. Stored cross-device progress record
+    if stored_progress:
+        updated = int(stored_progress.get("updatedAt") or 0)
+        is_active = bool(stored_progress.get("active"))
+        if is_active and now - updated > _CLIENT_ACTION_FRESH_MS:
+            return ProjectProgressResponse(
+                project_id=project.id,
+                active=False,
+                paused=False,
+                status="idle",
+                kind=None,
+                message="",
+                percent=None,
+                error=None,
+                clip_id=None,
+                updated_at=updated or now,
+            )
+        raw_status = stored_progress.get("status") or ("running" if is_active else "idle")
+        if raw_status not in {"idle", "running", "paused", "success", "error"}:
+            raw_status = "running" if is_active else "idle"
+        return ProjectProgressResponse(
+            project_id=project.id,
+            active=is_active,
+            paused=False,
+            status=raw_status,
+            kind=stored_progress.get("kind"),
+            message=stored_progress.get("message") or "",
+            percent=stored_progress.get("percent"),
+            error=stored_progress.get("error"),
+            clip_id=stored_progress.get("clipId"),
+            updated_at=updated or now,
+        )
+
+    return ProjectProgressResponse(
+        project_id=project.id,
+        active=False,
+        paused=False,
+        status="idle",
+        kind=None,
+        message="",
+        percent=None,
+        error=None,
+        clip_id=None,
+        updated_at=now,
+    )
+
+
+@router.get("/{project_id}/progress", response_model=ProjectProgressResponse)
+async def get_project_progress_endpoint(
+    project_id: str,
+    user_id: Optional[str] = Depends(get_user_id),
+) -> ProjectProgressResponse:
+    """Return live + persisted workflow progress for a project across devices."""
+    project = await get_project(project_id, user_id)
+    db_record: Optional[dict] = None
+    try:
+        db_record = await asyncio.wait_for(
+            asyncio.to_thread(_read_project_progress_db, project_id, user_id),
+            timeout=_PROJECT_READ_TIMEOUT,
+        )
+    except (TimeoutError, SQLAlchemyError, OSError):
+        db_record = None
+
+    cache_record = storage.get_project_progress(project_id)
+    if cache_record and user_id and cache_record.get("userId") and cache_record["userId"] != user_id:
+        cache_record = None
+
+    record: Optional[dict] = None
+    if db_record and cache_record:
+        record = cache_record if int(cache_record.get("updatedAt") or 0) > int(db_record.get("updatedAt") or 0) else db_record
+    else:
+        record = db_record or cache_record
+
+    return _resolve_live_project_progress(project, record)
+
+
+@router.put("/{project_id}/progress", response_model=ProjectProgressResponse)
+async def put_project_progress_endpoint(
+    project_id: str,
+    payload: ProjectProgressUpdate,
+    db: Session = Depends(get_db),
+    user_id: Optional[str] = Depends(get_user_id),
+) -> ProjectProgressResponse:
+    """Persist workflow progress for a project so all devices stay in sync."""
+    await get_project(project_id, user_id)
+    now = storage.now_ms()
+    status_val = "paused" if payload.paused else ("running" if payload.active and payload.status == "idle" else payload.status)
+
+    cache_payload = {
+        "userId": user_id,
+        "active": payload.active and not payload.paused,
+        "paused": payload.paused,
+        "status": status_val,
+        "kind": payload.kind,
+        "message": payload.message or "",
+        "percent": payload.percent,
+        "error": payload.error,
+        "clipId": payload.clip_id,
+        "updatedAt": now,
+    }
+    storage.save_project_progress(project_id, cache_payload)
+
+    try:
+        existing = db.query(DBProjectProgress).filter(DBProjectProgress.project_id == project_id).first()
+        if existing:
+            if user_id and existing.user_id and existing.user_id != user_id:
+                raise HTTPException(status_code=404, detail="Project not found")
+            existing.user_id = user_id or existing.user_id
+            existing.active = cache_payload["active"]
+            existing.paused = cache_payload["paused"]
+            existing.status = cache_payload["status"]
+            existing.kind = cache_payload["kind"]
+            existing.message = cache_payload["message"]
+            existing.percent = cache_payload["percent"]
+            existing.error = cache_payload["error"]
+            existing.clip_id = cache_payload["clipId"]
+            existing.updated_at = now
+        else:
+            db.add(
+                DBProjectProgress(
+                    project_id=project_id,
+                    user_id=user_id,
+                    active=cache_payload["active"],
+                    paused=cache_payload["paused"],
+                    status=cache_payload["status"],
+                    kind=cache_payload["kind"],
+                    message=cache_payload["message"],
+                    percent=cache_payload["percent"],
+                    error=cache_payload["error"],
+                    clip_id=cache_payload["clipId"],
+                    updated_at=now,
+                )
+            )
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception:
+        db.rollback()
+
+    return ProjectProgressResponse(
+        project_id=project_id,
+        active=cache_payload["active"],
+        paused=cache_payload["paused"],
+        status=cache_payload["status"],
+        kind=cache_payload["kind"],
+        message=cache_payload["message"],
+        percent=cache_payload["percent"],
+        error=cache_payload["error"],
+        clip_id=cache_payload["clipId"],
+        updated_at=now,
+    )

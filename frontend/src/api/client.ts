@@ -1040,6 +1040,25 @@ export async function deleteProject(
   return handleResponse<{ message: string; status: string }>(res);
 }
 
+export async function getProjectProgress(projectId: string): Promise<import("@/types").ProjectProgress> {
+  const res = await fetchWithTimeout(`${API}/projects/${encodeURIComponent(projectId)}/progress`, {
+    headers: userHeaders(),
+  }, 15_000);
+  return handleResponse<import("@/types").ProjectProgress>(res);
+}
+
+export async function updateProjectProgress(
+  projectId: string,
+  input: Partial<Omit<import("@/types").ProjectProgress, "projectId" | "updatedAt">>
+): Promise<import("@/types").ProjectProgress> {
+  const res = await fetch(`${API}/projects/${encodeURIComponent(projectId)}/progress`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json", ...userHeaders() },
+    body: JSON.stringify(input),
+  });
+  return handleResponse<import("@/types").ProjectProgress>(res);
+}
+
 /* =========================================================================
    ANALYTICS & PLAYBOOK
    ========================================================================= */
