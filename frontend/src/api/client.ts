@@ -645,7 +645,27 @@ export async function postClip(
 
 export async function waitForMedia(url: string, recovery: RecoveryOptions): Promise<void> {
   return withNetworkRecovery(async () => {
-    const response = await fetchWithTimeout(url, { headers: { Range: "bytes=0-0" } }, 30_000);
+    let targetUrl = url;
+    if (typeof window !== "undefined" && targetUrl.includes("/api/videos/")) {
+      const token = storedToken();
+      if (token) {
+        try {
+          const parsed = new URL(targetUrl, window.location.origin);
+          parsed.searchParams.set("access_token", token);
+          targetUrl = `${parsed.pathname}${parsed.search}`;
+        } catch {
+          /* keep original url */
+        }
+      }
+    }
+    const response = await fetchWithTimeout(
+      targetUrl,
+      {
+        credentials: "include",
+        headers: { Range: "bytes=0-0", ...userHeaders() },
+      },
+      30_000,
+    );
     if (!response.ok) {
       if (response.status === 404 || response.status === 410) throw new Error("The source video is no longer available. Upload it again.");
       await handleResponse(response);
@@ -674,7 +694,7 @@ export async function stopPublishJob(clipId: string, recovery: RecoveryOptions) 
 /** Check view count and verdict for a published post. */
 export async function checkPost(postId: string): Promise<PostCheck> {
   const res = await fetchWithTimeout(
-    `${BACKEND}/api/posts/${encodeURIComponent(postId)}/check`,
+    `${API}/posts/${encodeURIComponent(postId)}/check`,
     { headers: userHeaders() }, 30_000,
   );
   return handleResponse<PostCheck>(res);

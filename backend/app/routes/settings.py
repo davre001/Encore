@@ -25,17 +25,19 @@ def _safe_review_hours(value: object) -> int:
     return 24
 
 
-def _load_db_review_hours(user_id: Optional[str]) -> Optional[int]:
+def _load_db_user_settings(user_id: Optional[str]) -> tuple[Optional[int], Optional[str]]:
     if not user_id:
-        return None
+        return None, None
     try:
         with SessionLocal() as db:
             user = db.query(User).filter(User.id == user_id).first()
-            if user and user.review_window_hours in (24, 48, 72):
-                return int(user.review_window_hours)
+            if not user:
+                return None, None
+            hours = int(user.review_window_hours) if user.review_window_hours in (24, 48, 72) else None
+            mode = user.ai_permission_mode if user.ai_permission_mode in ("auto", "ask") else None
+            return hours, mode
     except Exception:
-        pass
-    return None
+        return None, None
 
 
 @router.get("/ai", response_model=AiSettings)
@@ -43,11 +45,14 @@ async def get_ai_settings(
     user_id: Optional[str] = Depends(get_user_id),
 ) -> AiSettings:
     record = storage.get_ai_settings(user_id)
-    db_hours = _load_db_review_hours(user_id)
+    db_hours, db_mode = _load_db_user_settings(user_id)
     review_hours = db_hours if db_hours is not None else _safe_review_hours(record.get("reviewWindowHours", 24))
+    permission_mode = db_mode if db_mode is not None else (
+        record.get("aiPermissionMode") if record.get("aiPermissionMode") in ("auto", "ask") else "ask"
+    )
     return AiSettings(
         user_id=user_id,
-        ai_permission_mode=record.get("aiPermissionMode", "ask"),
+        ai_permission_mode=permission_mode,
         review_window_hours=review_hours,
         updated_at=record.get("updatedAt", storage.now_ms()),
     )
@@ -59,15 +64,19 @@ async def update_ai_settings(
     user_id: Optional[str] = Depends(get_user_id),
 ) -> AiSettings:
     existing = storage.get_ai_settings(user_id)
-    db_hours = _load_db_review_hours(user_id)
+    db_hours, db_mode = _load_db_user_settings(user_id)
     fallback_hours = db_hours if db_hours is not None else existing.get("reviewWindowHours", 24)
+    fallback_mode = db_mode if db_mode is not None else (
+        existing.get("aiPermissionMode") if existing.get("aiPermissionMode") in ("auto", "ask") else "ask"
+    )
     review_hours = _safe_review_hours(
         body.review_window_hours
         if body.review_window_hours is not None
         else fallback_hours
     )
+    permission_mode = body.ai_permission_mode if body.ai_permission_mode in ("auto", "ask") else fallback_mode
     patch: dict = {
-        "aiPermissionMode": body.ai_permission_mode or existing.get("aiPermissionMode", "ask"),
+        "aiPermissionMode": permission_mode,
         "reviewWindowHours": review_hours,
     }
     record = storage.save_ai_settings(user_id, patch)
@@ -77,12 +86,13 @@ async def update_ai_settings(
                 user = db.query(User).filter(User.id == user_id).first()
                 if user:
                     user.review_window_hours = review_hours
+                    user.ai_permission_mode = permission_mode
                     db.commit()
         except Exception:
             pass
     return AiSettings(
         user_id=user_id,
-        ai_permission_mode=record.get("aiPermissionMode", "ask"),
+        ai_permission_mode=permission_mode,
         review_window_hours=review_hours,
         updated_at=record.get("updatedAt", storage.now_ms()),
     )

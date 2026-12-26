@@ -100,6 +100,53 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     router.replace("/signin?reason=inactive");
   }, [router]);
 
+  const syncUserFromServer = useCallback((nextUser?: User | null) => {
+    if (!nextUser) return;
+    setUser((prev) => {
+      if (
+        prev &&
+        prev.id === nextUser.id &&
+        prev.name === nextUser.name &&
+        prev.email === nextUser.email &&
+        (prev.picture ?? "") === (nextUser.picture ?? "") &&
+        (prev.handle ?? "") === (nextUser.handle ?? "") &&
+        (prev.niche ?? "") === (nextUser.niche ?? "") &&
+        (prev.bio ?? "") === (nextUser.bio ?? "") &&
+        (prev.experienceLevel ?? "new") === (nextUser.experienceLevel ?? "new") &&
+        (prev.subscriberCount ?? 0) === (nextUser.subscriberCount ?? 0) &&
+        Boolean(prev.onboarded) === Boolean(nextUser.onboarded)
+      ) {
+        return prev;
+      }
+      try {
+        activeStorage().setItem(STORAGE_KEY, JSON.stringify(nextUser));
+      } catch {
+        /* ignore storage quota errors */
+      }
+      return nextUser;
+    });
+  }, []);
+
+  // Validate session with the server, sync idle timeout, and sync latest profile fields.
+  const applySessionCheck = useCallback(() => {
+    api
+      .checkSession()
+      .then((res) => {
+        if (res?.idleTimeoutSeconds) {
+          setIdleTimeoutMs(res.idleTimeoutSeconds * 1000);
+        }
+        if (res?.user) {
+          syncUserFromServer(res.user);
+        }
+      })
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message : "";
+        if (msg.includes("401") || msg.toLowerCase().includes("inactivity") || msg.toLowerCase().includes("signed out")) {
+          expireForInactivity();
+        }
+      });
+  }, [expireForInactivity, syncUserFromServer]);
+
   useEffect(() => {
     let stored: User | null = null;
     try {
@@ -129,20 +176,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     prefetchYouTubeStatus(stored.id);
     setReady(true);
 
-    // Validate session with the server and sync server's idle timeout setting
-    api
-      .checkSession()
-      .then((res) => {
-        if (res?.idleTimeoutSeconds) {
-          setIdleTimeoutMs(res.idleTimeoutSeconds * 1000);
-        }
-      })
-      .catch((err) => {
-        const msg = err instanceof Error ? err.message : "";
-        if (msg.includes("401") || msg.toLowerCase().includes("inactivity") || msg.toLowerCase().includes("signed out")) {
-          expireForInactivity();
-        }
-      });
+    applySessionCheck();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -155,30 +189,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener("encore:session-expired", onExpired);
   }, [expireForInactivity]);
 
-  // Re-check session status when returning to a tab/window (throttled to 15s)
-  // so remote sign-outs from another device take effect promptly.
+  // Keep session validity and account/profile fields synced across devices.
   useEffect(() => {
     if (!user || sessionExpired) return;
     let lastCheckedAt = Date.now();
-    const verifyActiveSession = () => {
+    const verifyActiveSession = (force = false) => {
       const now = Date.now();
-      if (now - lastCheckedAt < 15_000) return;
+      if (!force && now - lastCheckedAt < 5_000) return;
       lastCheckedAt = now;
-      api.checkSession().catch(() => {
-        /* 401 dispatches encore:session-expired inside handleResponse */
-      });
+      applySessionCheck();
     };
-    const onFocus = () => verifyActiveSession();
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === "visible") verifyActiveSession(true);
+    }, 15_000);
+    const onFocus = () => verifyActiveSession(false);
     const onVisibility = () => {
-      if (document.visibilityState === "visible") verifyActiveSession();
+      if (document.visibilityState === "visible") verifyActiveSession(false);
     };
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
+      window.clearInterval(interval);
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [user, sessionExpired]);
+  }, [user, sessionExpired, applySessionCheck]);
 
   // Sliding inactivity timer — expires the session after idleTimeoutMs without interaction
   useEffect(() => {

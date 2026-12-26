@@ -95,20 +95,14 @@ export default function Settings() {
       });
   }, []);
 
-  useEffect(() => {
-    const local = loadSettings();
-    setSettings(local);
-    setRulesDraft(local.tenets || "");
-    setSavedRules(local.tenets || "");
-    setAppliedRules(local.tenets || "");
-    if (local.tenets) {
-      setRulesStatus("applied");
-      setRulesLocked(true);
-    }
+  const dirtyRef = useRef(false);
 
+  const syncSettingsFromServer = useCallback((ignoreDirty = false) => {
+    if (!ignoreDirty && dirtyRef.current) return;
     api
       .getAiSettings()
       .then((res) => {
+        if (!ignoreDirty && dirtyRef.current) return;
         if (res?.aiPermissionMode) {
           setPermissionMode(res.aiPermissionMode);
           setAppliedPermissionMode(res.aiPermissionMode);
@@ -123,6 +117,7 @@ export default function Settings() {
     api
       .getMindMemories("tenet")
       .then((mems) => {
+        if (!ignoreDirty && dirtyRef.current) return;
         if (mems && mems.length > 0) {
           const latest = mems[mems.length - 1];
           if (latest && latest.content) {
@@ -148,16 +143,39 @@ export default function Settings() {
         }));
       })
       .catch(() => {});
-  }, [user]);
+  }, []);
+
+  useEffect(() => {
+    const local = loadSettings();
+    setSettings(local);
+    setRulesDraft(local.tenets || "");
+    setSavedRules(local.tenets || "");
+    setAppliedRules(local.tenets || "");
+    if (local.tenets) {
+      setRulesStatus("applied");
+      setRulesLocked(true);
+    }
+
+    syncSettingsFromServer(true);
+  }, [user, syncSettingsFromServer]);
 
   useEffect(() => {
     refreshSessions();
     const interval = window.setInterval(() => {
-      if (document.visibilityState === "visible") refreshSessions();
+      if (document.visibilityState === "visible") {
+        refreshSessions();
+        syncSettingsFromServer(false);
+      }
     }, 15_000);
-    const onFocus = () => refreshSessions();
+    const onFocus = () => {
+      refreshSessions();
+      syncSettingsFromServer(false);
+    };
     const onVisibility = () => {
-      if (document.visibilityState === "visible") refreshSessions();
+      if (document.visibilityState === "visible") {
+        refreshSessions();
+        syncSettingsFromServer(false);
+      }
     };
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVisibility);
@@ -166,7 +184,7 @@ export default function Settings() {
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [user?.id, refreshSessions]);
+  }, [user?.id, refreshSessions, syncSettingsFromServer]);
 
   useEffect(() => {
     if (!signOutAllConfirmOpen) return;
@@ -220,6 +238,7 @@ export default function Settings() {
     permissionMode !== appliedPermissionMode ||
     reviewWindowHours !== appliedReviewWindowHours ||
     savedRules !== appliedRules;
+  dirtyRef.current = hasGeneralChanges || rulesStatus === "dirty";
 
   async function handleSave() {
     setSaving(true);

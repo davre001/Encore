@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+import os
 from typing import Optional
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from sqlalchemy import text
@@ -10,7 +12,12 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from ..db import SessionLocal, get_db
 from ..dependencies import get_user_id
-from ..models.user import Project as DBProject, ProjectProgress as DBProjectProgress
+from ..models.user import (
+    ChatMessage as DBChatMessage,
+    Project as DBProject,
+    ProjectProgress as DBProjectProgress,
+    VideoRecord as DBVideoRecord,
+)
 from ..models.schemas import (
     ProjectCreate,
     ProjectUpdate,
@@ -23,6 +30,66 @@ from .. import storage
 
 router = APIRouter()
 _PROJECT_READ_TIMEOUT = 3
+
+
+def _clean_media_url(url: Optional[str]) -> Optional[str]:
+    if not url:
+        return None
+    parsed = urlparse(url)
+    if not parsed.query:
+        return url
+    filtered = [(k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True) if k != "access_token"]
+    return urlunparse(parsed._replace(query=urlencode(filtered)))
+
+
+def _stem_lower(name: Optional[str]) -> str:
+    if not name:
+        return ""
+    return os.path.splitext(os.path.basename(name.strip()))[0].strip().lower()
+
+
+def _heal_missing_video(db: Session, db_proj: DBProject) -> None:
+    if db_proj.video_id:
+        return
+    target_stem = _stem_lower(db_proj.name)
+    if not target_stem:
+        return
+    candidates: list[dict] = []
+    for row in storage._read("videos"):
+        if db_proj.user_id and row.get("userId") and row.get("userId") != db_proj.user_id:
+            continue
+        if _stem_lower(row.get("name")) != target_stem:
+            continue
+        src = row.get("srcPath")
+        if src and (os.path.isfile(src) or os.path.isfile(os.path.join(storage.UPLOAD_DIR, os.path.basename(src)))):
+            candidates.append(row)
+    if not candidates:
+        try:
+            q = db.query(DBVideoRecord)
+            if db_proj.user_id:
+                q = q.filter(DBVideoRecord.user_id == db_proj.user_id)
+            for row in q.all():
+                if _stem_lower(row.name) != target_stem:
+                    continue
+                src = row.src_path
+                if src and (os.path.isfile(src) or os.path.isfile(os.path.join(storage.UPLOAD_DIR, os.path.basename(src)))):
+                    candidates.append({
+                        "id": row.id,
+                        "createdAt": int(row.created_at or 0),
+                    })
+        except Exception:
+            pass
+    if not candidates:
+        return
+    candidates.sort(key=lambda r: int(r.get("createdAt") or 0), reverse=True)
+    healed_id = candidates[0]["id"]
+    db_proj.video_id = healed_id
+    db_proj.media_url = f"/api/videos/{healed_id}/file"
+    try:
+        db.commit()
+        db.refresh(db_proj)
+    except Exception:
+        db.rollback()
 
 
 def _verified_status(status: str | None, post_id: str | None, post_url: str | None) -> str:
@@ -64,11 +131,15 @@ def _db_to_response(db_proj: DBProject) -> ProjectResponse:
     except Exception:
         effects = {}
 
+    media_url = _clean_media_url(db_proj.media_url)
+    if db_proj.video_id and not media_url:
+        media_url = f"/api/videos/{db_proj.video_id}/file"
+
     return ProjectResponse(
         id=db_proj.id,
         name=db_proj.name,
         video_id=db_proj.video_id,
-        media_url=db_proj.media_url,
+        media_url=media_url,
         status=_verified_status(db_proj.status, db_proj.post_id, db_proj.post_url),
         take_in=db_proj.take_in or 0.0,
         take_out=db_proj.take_out or 0.0,
@@ -111,7 +182,10 @@ def _read_project(project_id: str, user_id: Optional[str]) -> Optional[ProjectRe
         if user_id:
             query = query.filter(DBProject.user_id == user_id)
         found = query.first()
-        return _cache_project(_db_to_response(found), found.user_id) if found else None
+        if found:
+            _heal_missing_video(db, found)
+            return _cache_project(_db_to_response(found), found.user_id)
+        return None
 
 
 def _read_projects(user_id: Optional[str]) -> list[ProjectResponse]:
@@ -149,8 +223,13 @@ def save_or_create_project(
         existing = q.first()
         if existing:
             existing.name = payload.name
-            existing.video_id = payload.video_id
-            existing.media_url = payload.media_url
+            if payload.video_id:
+                existing.video_id = payload.video_id
+            cleaned_media = _clean_media_url(payload.media_url)
+            if cleaned_media:
+                existing.media_url = cleaned_media
+            elif existing.video_id and not existing.media_url:
+                existing.media_url = f"/api/videos/{existing.video_id}/file"
             existing.status = payload.status
             existing.verdict = payload.verdict
             existing.views = payload.views
@@ -173,7 +252,7 @@ def save_or_create_project(
                 user_id=user_id,
                 name=payload.name,
                 video_id=payload.video_id,
-                media_url=payload.media_url,
+                media_url=_clean_media_url(payload.media_url) or (f"/api/videos/{payload.video_id}/file" if payload.video_id else None),
                 status=payload.status,
                 verdict=payload.verdict,
                 views=payload.views,
@@ -220,8 +299,12 @@ def save_or_create_project(
     if existing_store and user_id and existing_store.get("userId") and existing_store["userId"] != user_id:
         raise HTTPException(status_code=404, detail="Project not found")
     if existing_store:
+        if not storage_dict["videoId"] and existing_store.get("videoId"):
+            storage_dict["videoId"] = existing_store["videoId"]
+        storage_dict["mediaUrl"] = _clean_media_url(storage_dict["mediaUrl"]) or _clean_media_url(existing_store.get("mediaUrl"))
         storage.update_project(proj_id, storage_dict)
     else:
+        storage_dict["mediaUrl"] = _clean_media_url(storage_dict["mediaUrl"])
         storage.save_project(storage_dict)
 
     return _storage_to_response(storage_dict)
@@ -234,19 +317,12 @@ async def list_projects(
     """List projects for this user only, ordered by most recently updated."""
     try:
         db_projs = await asyncio.wait_for(asyncio.to_thread(_read_projects, user_id), timeout=_PROJECT_READ_TIMEOUT)
-        if db_projs:
-            return db_projs
+        return db_projs
     except (TimeoutError, SQLAlchemyError, OSError):
         stored = [p for p in storage.list_projects() if not user_id or p.get("userId") == user_id]
         if not stored:
             raise HTTPException(status_code=503, detail="Projects are temporarily unavailable. Please try again.")
         return [_storage_to_response(p) for p in stored]
-
-    # Fallback: filter JSON store by userId
-    stored = storage.list_projects()
-    if user_id:
-        stored = [p for p in stored if p.get("userId") == user_id]
-    return [_storage_to_response(p) for p in stored]
 
 
 @router.get("/{project_id}", response_model=ProjectResponse)
@@ -287,10 +363,11 @@ def update_project(
 
     if payload.name is not None:
         patch["name"] = payload.name
-    if payload.video_id is not None:
+    if payload.video_id:
         patch["videoId"] = payload.video_id
-    if payload.media_url is not None:
-        patch["mediaUrl"] = payload.media_url
+    cleaned_media = _clean_media_url(payload.media_url)
+    if cleaned_media:
+        patch["mediaUrl"] = cleaned_media
     if payload.status is not None:
         patch["status"] = payload.status
     if payload.verdict is not None:
@@ -324,10 +401,12 @@ def update_project(
         if db_proj:
             if payload.name is not None:
                 db_proj.name = payload.name
-            if payload.video_id is not None:
+            if payload.video_id:
                 db_proj.video_id = payload.video_id
-            if payload.media_url is not None:
-                db_proj.media_url = payload.media_url
+            if cleaned_media:
+                db_proj.media_url = cleaned_media
+            elif db_proj.video_id and not db_proj.media_url:
+                db_proj.media_url = f"/api/videos/{db_proj.video_id}/file"
             if payload.status is not None:
                 db_proj.status = payload.status
             if payload.verdict is not None:
@@ -400,12 +479,17 @@ def delete_project(
         db_proj = q.first()
         if db_proj:
             db.delete(db_proj)
+            db.query(DBProjectProgress).filter(DBProjectProgress.project_id == project_id).delete()
+            db.query(DBChatMessage).filter(DBChatMessage.thread_id == project_id).delete()
             db.commit()
             deleted = True
     except Exception:
         db.rollback()
 
     store_deleted = storage.delete_project(project_id)
+    with storage._LOCK:
+        rows = [p for p in storage._read("project_progress") if p.get("projectId") != project_id]
+        storage._write("project_progress", rows)
     if not deleted and not store_deleted:
         raise HTTPException(status_code=404, detail="Project not found")
 

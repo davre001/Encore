@@ -1,19 +1,47 @@
 """Clips — list a video's cuts, create and edit them, per-user isolated."""
 
+import json
 import mimetypes
 import os
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 
+from ..db import SessionLocal
 from ..dependencies import get_user_id
 from pydantic import BaseModel, Field
 
 from ..models.schemas import Clip, ClipCreate, ClipUpdate
+from ..models.user import ClipRecord as DBClipRecord
 from .. import storage
 from ..services import captions, ffmpeg
 
 router = APIRouter()
+
+
+def _mirror_clip_db(record: dict, user_id: Optional[str] = None) -> None:
+    try:
+        with SessionLocal() as db:
+            now = storage.now_ms()
+            existing = db.query(DBClipRecord).filter(DBClipRecord.id == record["id"]).first()
+            payload = json.dumps(record)
+            if existing:
+                existing.data_json = payload
+                existing.user_id = user_id or record.get("userId") or existing.user_id
+                existing.updated_at = now
+            else:
+                db.add(
+                    DBClipRecord(
+                        id=record["id"],
+                        video_id=record["videoId"],
+                        user_id=user_id or record.get("userId"),
+                        data_json=payload,
+                        updated_at=now,
+                    )
+                )
+            db.commit()
+    except Exception:
+        pass
 
 
 class ClipRenderBody(BaseModel):
@@ -34,6 +62,17 @@ async def list_clips(
     user_id: Optional[str] = Depends(get_user_id),
 ) -> list[Clip]:
     clips = storage.list_clips(video_id)
+    if not clips:
+        try:
+            with SessionLocal() as db:
+                db_rows = (
+                    db.query(DBClipRecord)
+                    .filter(DBClipRecord.video_id == video_id)
+                    .all()
+                )
+                clips = [json.loads(r.data_json) for r in db_rows if r.data_json]
+        except Exception:
+            clips = []
     if user_id:
         clips = [c for c in clips if c.get("userId") == user_id or not c.get("userId")]
     return [Clip.model_validate(c) for c in clips]
@@ -200,6 +239,7 @@ async def create_clip(
     if src_path:
         record["renderPath"] = ffmpeg.render_clip(src_path, clip.start, clip.end)
     storage.save_clip(record)
+    _mirror_clip_db(record, user_id)
     return clip
 
 
@@ -226,10 +266,12 @@ async def update_clip(
     if updated is None:
         raise HTTPException(status_code=404, detail="clip not found")
 
+    _mirror_clip_db(updated, user_id)
     if "start" in patch or "end" in patch:
         video = storage.get_video(updated["videoId"])
         src_path = video.get("srcPath") if video else None
         if src_path:
             rendered = ffmpeg.render_clip(src_path, updated["start"], updated["end"])
             updated = storage.update_clip(clip_id, {"renderPath": rendered}) or updated
+            _mirror_clip_db(updated, user_id)
     return Clip.model_validate(updated)

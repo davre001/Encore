@@ -126,6 +126,9 @@ export default function Profile() {
     setMounted(true);
   }, []);
 
+  const isDirtyRef = useRef(false);
+  const initializedRef = useRef(false);
+
   const resetFromUser = useCallback(() => {
     if (!user) return;
     setPicture(user.picture ?? "");
@@ -137,8 +140,12 @@ export default function Profile() {
   }, [user]);
 
   useEffect(() => {
-    resetFromUser();
-  }, [resetFromUser]);
+    if (!user) return;
+    if (!initializedRef.current || !isDirtyRef.current) {
+      initializedRef.current = true;
+      resetFromUser();
+    }
+  }, [user, resetFromUser]);
 
   // Keep read-only channel metadata & subscriber count synced instantly and live.
   useEffect(() => {
@@ -196,6 +203,7 @@ export default function Profile() {
       experienceLevel !== (user.experienceLevel ?? "new")
     );
   }, [user, picture, niche, bio, experienceLevel]);
+  isDirtyRef.current = isDirty;
 
   const nicheChoices = useMemo(() => {
     const trimmed = niche.trim();

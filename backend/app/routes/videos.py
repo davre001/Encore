@@ -16,8 +16,10 @@ from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
 
 from .. import storage
+from ..db import SessionLocal
 from ..dependencies import get_user_id
 from ..models.schemas import AnalysisStatus, Video
+from ..models.user import VideoRecord as DBVideoRecord
 from ..services import analyze, ffmpeg, gemini, transcribe
 
 router = APIRouter()
@@ -28,6 +30,71 @@ _UPLOAD_FINISH_LOCK = threading.Lock()
 STALE_DISPATCH_MS = 10_000
 STALE_ANALYSIS_MS = 90_000
 logger = logging.getLogger(__name__)
+
+
+def _resolve_src_path(src_path: Optional[str]) -> Optional[str]:
+    if not src_path:
+        return None
+    if os.path.isfile(src_path):
+        return src_path
+    fallback = os.path.join(storage.UPLOAD_DIR, os.path.basename(src_path))
+    if os.path.isfile(fallback):
+        return fallback
+    return None
+
+
+def _mirror_video_db(record: dict) -> None:
+    try:
+        with SessionLocal() as db:
+            existing = db.query(DBVideoRecord).filter(DBVideoRecord.id == record["id"]).first()
+            if existing:
+                existing.user_id = record.get("userId") or existing.user_id
+                existing.name = record.get("name") or existing.name
+                existing.duration = float(record.get("duration") or existing.duration or 0.0)
+                existing.width = record.get("width")
+                existing.height = record.get("height")
+                existing.src_path = record.get("srcPath") or existing.src_path
+            else:
+                db.add(
+                    DBVideoRecord(
+                        id=record["id"],
+                        user_id=record.get("userId"),
+                        name=record.get("name") or "take.mp4",
+                        duration=float(record.get("duration") or 0.0),
+                        width=record.get("width"),
+                        height=record.get("height"),
+                        src_path=record.get("srcPath"),
+                        created_at=int(record.get("createdAt") or storage.now_ms()),
+                    )
+                )
+            db.commit()
+    except Exception:
+        logger.debug("Could not mirror video %s to DB", record.get("id"))
+
+
+def _get_video_record(video_id: str) -> Optional[dict]:
+    record = storage.get_video(video_id)
+    if record:
+        return record
+    try:
+        with SessionLocal() as db:
+            row = db.query(DBVideoRecord).filter(DBVideoRecord.id == video_id).first()
+            if not row:
+                return None
+            rebuilt = {
+                "id": row.id,
+                "userId": row.user_id,
+                "name": row.name,
+                "duration": float(row.duration or 0.0),
+                "width": row.width,
+                "height": row.height,
+                "srcPath": row.src_path,
+                "createdAt": int(row.created_at or 0),
+            }
+            storage.save_video(rebuilt)
+            return rebuilt
+    except Exception:
+        return None
 
 
 def _status(video_id: str, stage: str, message: str, **extra) -> None:
@@ -68,6 +135,7 @@ def _save_video_record(
     record["srcPath"] = src_path
     record["userId"] = user_id
     storage.save_video(record)
+    _mirror_video_db(record)
     _status(video.id, "uploaded", "Upload complete. Preparing analysis.")
     # Analysis progress belongs on the status the editor polls, not in the chat.
     # A mind line here was written with nobody having asked, and it is the same
@@ -367,13 +435,13 @@ async def retry_analysis(
     video_id: str,
     user_id: Optional[str] = Depends(get_user_id),
 ) -> AnalysisStatus:
-    record = storage.get_video(video_id)
+    record = _get_video_record(video_id)
     if record is None:
         raise HTTPException(status_code=404, detail="video not found")
     if user_id and record.get("userId") and record["userId"] != user_id:
         raise HTTPException(status_code=404, detail="video not found")
-    src_path = record.get("srcPath")
-    if not src_path or not os.path.isfile(src_path):
+    src_path = _resolve_src_path(record.get("srcPath"))
+    if not src_path:
         raise HTTPException(
             status_code=404,
             detail="The source video is no longer available. Upload it again.",
@@ -396,7 +464,7 @@ async def get_analysis_status(
     video_id: str,
     user_id: Optional[str] = Depends(get_user_id),
 ) -> AnalysisStatus:
-    record = storage.get_video(video_id)
+    record = _get_video_record(video_id)
     if record is None:
         raise HTTPException(status_code=404, detail="video not found")
     if user_id and record.get("userId") and record["userId"] != user_id:
@@ -429,13 +497,12 @@ async def get_analysis_status(
         if status.get("stage") in {"queued", "uploaded"}
         else STALE_ANALYSIS_MS
     )
-    src_path = record.get("srcPath")
+    src_path = _resolve_src_path(record.get("srcPath"))
     if (
         is_running_status
         and video_id not in _ACTIVE_ANALYSES
         and age_ms > stale_after_ms
         and src_path
-        and os.path.isfile(src_path)
     ):
         _status(video_id, "queued", "Resuming analysis after refresh.")
         _start_analysis(
@@ -452,7 +519,7 @@ async def get_video(
     video_id: str,
     user_id: Optional[str] = Depends(get_user_id),
 ) -> Video:
-    record = storage.get_video(video_id)
+    record = _get_video_record(video_id)
     if record is None:
         raise HTTPException(status_code=404, detail="video not found")
     if user_id and record.get("userId") and record["userId"] != user_id:
@@ -466,17 +533,21 @@ async def get_video_file(
     user_id: Optional[str] = Depends(get_user_id),
 ) -> FileResponse:
     """Serve the original uploaded take so the editor can resume playback."""
-    record = storage.get_video(video_id)
+    record = _get_video_record(video_id)
     if record is None:
         raise HTTPException(status_code=404, detail="video not found")
     if user_id and record.get("userId") and record["userId"] != user_id:
         raise HTTPException(status_code=404, detail="video not found")
-    src_path = record.get("srcPath")
-    if not src_path or not os.path.isfile(src_path):
+    src_path = _resolve_src_path(record.get("srcPath"))
+    if not src_path:
         raise HTTPException(status_code=404, detail="video file not found")
     media_type = mimetypes.guess_type(src_path)[0] or "video/mp4"
     return FileResponse(
         src_path,
         media_type=media_type,
         content_disposition_type="inline",
+        headers={
+            "Accept-Ranges": "bytes",
+            "Cache-Control": "private, no-cache",
+        },
     )

@@ -27,6 +27,7 @@ class User(Base):
     deletion_scheduled_at = Column(BigInteger, nullable=True)
     deactivation_reason = Column(Text, nullable=True)
     review_window_hours = Column(Integer, nullable=True)
+    ai_permission_mode = Column(String, nullable=True)
     last_review_email_at = Column(BigInteger, nullable=True)
     sessions_revoked_before = Column(BigInteger, nullable=True)
 
@@ -227,5 +228,39 @@ class ProjectProgress(Base):
     percent = Column(Integer, nullable=True)
     error = Column(Text, nullable=True)
     clip_id = Column(String, nullable=True)
+    updated_at = Column(BigInteger, nullable=False, default=lambda: int(time.time() * 1000))
+
+
+class VideoRecord(Base):
+    __tablename__ = "videos"
+
+    id = Column(String, primary_key=True, index=True)
+    user_id = Column(String, nullable=True, index=True)
+    name = Column(String, nullable=False, default="take.mp4")
+    duration = Column(Float, nullable=False, default=0.0)
+    width = Column(Integer, nullable=True)
+    height = Column(Integer, nullable=True)
+    src_path = Column(Text, nullable=True)
+    created_at = Column(BigInteger, nullable=False, default=lambda: int(time.time() * 1000))
+
+
+class MomentRecord(Base):
+    __tablename__ = "moments"
+
+    id = Column(String, primary_key=True, index=True)
+    video_id = Column(String, nullable=False, index=True)
+    user_id = Column(String, nullable=True, index=True)
+    data_json = Column(Text, nullable=False, default="{}")
+    score = Column(Float, nullable=False, default=0.0)
+    updated_at = Column(BigInteger, nullable=False, default=lambda: int(time.time() * 1000))
+
+
+class ClipRecord(Base):
+    __tablename__ = "clips"
+
+    id = Column(String, primary_key=True, index=True)
+    video_id = Column(String, nullable=False, index=True)
+    user_id = Column(String, nullable=True, index=True)
+    data_json = Column(Text, nullable=False, default="{}")
     updated_at = Column(BigInteger, nullable=False, default=lambda: int(time.time() * 1000))
 

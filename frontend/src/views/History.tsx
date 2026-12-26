@@ -143,10 +143,23 @@ export default function History() {
     };
     loadProjectsList(0);
 
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === "visible") loadProjectsList(2);
+    }, 10_000);
+    const onFocus = () => loadProjectsList(2);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") loadProjectsList(2);
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+
     const cancelAnalytics = loadAnalytics(user?.id, setAnalytics);
 
     return () => {
       cancelled = true;
+      window.clearInterval(interval);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
       cancelAnalytics();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -240,6 +253,11 @@ export default function History() {
 
   function persistProjects(next: Project[]) {
     setProjects(next);
+    try {
+      saveProjects(next);
+    } catch {
+      /* ignore storage quota errors */
+    }
   }
 
   function persistOverrides(next: HistoryOverrides) {

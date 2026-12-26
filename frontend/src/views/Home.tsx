@@ -116,30 +116,43 @@ export default function Home() {
     if (cached.length > 0) setProjects(cached);
     const tick = window.setInterval(() => setNow(new Date()), 60_000);
 
-    api
-      .listProjects()
-      .then((backendProjects) => {
-        if (!Array.isArray(backendProjects)) return;
-        const mapped: Project[] = backendProjects.map((bp) => ({
-          id: bp.id,
-          name: bp.name,
-          updatedAt: bp.updatedAt,
-          clips:
-            (bp.clips?.length || 0) +
-            (bp.takeSegments?.length > 1 ? bp.takeSegments.length : 0),
-          status: bp.postUrl ? bp.status : "draft",
-          verdict: bp.postUrl ? (bp.verdict ?? undefined) : undefined,
-          views: bp.postUrl ? (bp.views ?? undefined) : undefined,
-          url: bp.postUrl ?? undefined,
-        }));
-        setProjects(mapped);
-        try {
-          saveProjects(mapped);
-        } catch {
-          /* ignore storage quota errors */
-        }
-      })
-      .catch(() => {});
+    const refreshProjects = () => {
+      api
+        .listProjects()
+        .then((backendProjects) => {
+          if (!Array.isArray(backendProjects)) return;
+          const mapped: Project[] = backendProjects.map((bp) => ({
+            id: bp.id,
+            name: bp.name,
+            updatedAt: bp.updatedAt,
+            clips:
+              (bp.clips?.length || 0) +
+              (bp.takeSegments?.length > 1 ? bp.takeSegments.length : 0),
+            status: bp.postUrl ? bp.status : "draft",
+            verdict: bp.postUrl ? (bp.verdict ?? undefined) : undefined,
+            views: bp.postUrl ? (bp.views ?? undefined) : undefined,
+            url: bp.postUrl ?? undefined,
+          }));
+          setProjects(mapped);
+          try {
+            saveProjects(mapped);
+          } catch {
+            /* ignore storage quota errors */
+          }
+        })
+        .catch(() => {});
+    };
+
+    refreshProjects();
+    const projectsInterval = window.setInterval(() => {
+      if (document.visibilityState === "visible") refreshProjects();
+    }, 15_000);
+    const onFocus = () => refreshProjects();
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") refreshProjects();
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
 
     // Last good numbers show instantly, then a retrying fetch refreshes them.
     const cancelAnalytics = loadAnalytics(user?.id, setAnalytics, {
@@ -149,6 +162,9 @@ export default function Home() {
     return () => {
       cancelAnalytics();
       window.clearInterval(tick);
+      window.clearInterval(projectsInterval);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.id]);

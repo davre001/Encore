@@ -186,8 +186,16 @@ function stem(name: string) {
 }
 
 function persistableMediaUrl(videoId: string | null | undefined, mediaUrl: string | null) {
-  if (videoId) return api.videoFileUrl(videoId);
-  if (mediaUrl && !mediaUrl.startsWith("blob:")) return mediaUrl;
+  if (videoId) return `/api/videos/${encodeURIComponent(videoId)}/file`;
+  if (mediaUrl && !mediaUrl.startsWith("blob:")) {
+    try {
+      const parsed = new URL(mediaUrl, typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1");
+      parsed.searchParams.delete("access_token");
+      return `${parsed.pathname}${parsed.search}`;
+    } catch {
+      return mediaUrl;
+    }
+  }
   return null;
 }
 
@@ -559,6 +567,8 @@ export default function Editor() {
   const localDriverRef = useRef(false);
   const lastProgressSyncRef = useRef<{ sig: string; at: number }>({ sig: "", at: 0 });
   const remoteWasActiveRef = useRef(false);
+  const lastSyncedUpdatedAtRef = useRef(0);
+  const lastContentSyncAtRef = useRef(0);
   const rejoinAnalysisRef = useRef<string | null>(null);
   const autoResumeRef = useRef<string | null>(null);
 
@@ -742,6 +752,7 @@ export default function Editor() {
       .then(async (proj) => {
         if (!mounted || !proj || token !== projectLoadToken.current) return;
         loadedProject.current = proj;
+        lastSyncedUpdatedAtRef.current = proj.updatedAt || 0;
         projectIdRef.current = proj.id;
         setProjectId(proj.id);
         setProjectName(proj.name || "Untitled");
@@ -869,8 +880,8 @@ export default function Editor() {
   function projectPayload(overrides: Partial<ProjectState> = {}) {
     return {
       name: projectName || "Untitled Take",
-      videoId: video?.id || null,
-      mediaUrl: persistableMediaUrl(video?.id, mediaUrl),
+      videoId: video?.id ?? loadedProject.current?.videoId ?? null,
+      mediaUrl: persistableMediaUrl(video?.id ?? loadedProject.current?.videoId, mediaUrl),
       playhead: time,
       status: projectStatus,
       verdict: projectVerdict ?? undefined,
@@ -1060,8 +1071,11 @@ export default function Editor() {
   // Auto-save project whenever take segments, clips, or effect options change
   useEffect(() => {
     if (isInitialLoad.current || sourceUnavailableRef.current || projectDialog) return;
-    // Don't auto-save an empty, untouched canvas before any upload or clips exist
+    // Don't auto-save an empty, untouched canvas or while a local blob upload is still in flight
     if (!video && clips.length === 0 && takeSegments.length === 0 && !mediaUrl) {
+      return;
+    }
+    if (!video && Boolean(mediaUrl?.startsWith("blob:"))) {
       return;
     }
 
@@ -1074,6 +1088,9 @@ export default function Editor() {
           const currentId = projectIdRef.current ?? (await ensureProject());
           if (!currentId) throw new Error("Project could not be saved.");
           const res = await api.saveProject({ id: currentId, ...projectPayload() });
+          if (res?.updatedAt) {
+            lastSyncedUpdatedAtRef.current = Math.max(lastSyncedUpdatedAtRef.current, res.updatedAt);
+          }
           if (res && res.id && res.id !== projectId) {
             setProjectId(res.id);
             // Update URL without full reload so refresh preserves the project
@@ -3100,13 +3117,78 @@ export default function Editor() {
     analysisStatus,
   ]);
 
-  // Poll project progress from the backend so other devices stay synchronized in real time.
+  // Poll project progress, video, moments, cuts, and chats so all devices stay synchronized in real time.
   useEffect(() => {
     const targetProjectId = projectIdRef.current ?? projectId;
     if (!targetProjectId) return;
 
     let cancelled = false;
     let timer = 0;
+
+    const syncProjectContent = async (force = false) => {
+      if (cancelled || localDriverRef.current || autoSaveInFlight.current) return;
+      const now = Date.now();
+      if (!force && now - lastContentSyncAtRef.current < 4000) return;
+      lastContentSyncAtRef.current = now;
+
+      const [refreshed, history] = await Promise.all([
+        api.getProject(targetProjectId).catch(() => null),
+        api.getMessages(targetProjectId).catch(() => null),
+      ]);
+      if (cancelled) return;
+
+      if (history && openThread.current === targetProjectId) {
+        const rows = history.filter((message) => !isUnpromptedChatLine(message));
+        setMessages((prev) => mergeHistory(prev, rows));
+      }
+
+      if (refreshed) {
+        const isNewer = (refreshed.updatedAt || 0) > lastSyncedUpdatedAtRef.current;
+        if (isNewer || force) {
+          lastSyncedUpdatedAtRef.current = Math.max(lastSyncedUpdatedAtRef.current, refreshed.updatedAt || 0);
+          loadedProject.current = refreshed;
+          if (refreshed.name) setProjectName(refreshed.name);
+          if (refreshed.status) setProjectStatus(refreshed.status);
+          if (refreshed.postUrl) setProjectPostUrl(refreshed.postUrl);
+          if (refreshed.postId) setProjectPostId(refreshed.postId);
+          if (refreshed.verdict) setProjectVerdict(refreshed.verdict);
+          if (refreshed.views !== undefined && refreshed.views !== null) setProjectViews(refreshed.views);
+          if (refreshed.takeSegments && refreshed.takeSegments.length > 0 && isNewer) {
+            setTakeSegments(refreshed.takeSegments);
+          }
+          if (refreshed.effects?.captionTracks && isNewer) {
+            setCaptionTracks(refreshed.effects.captionTracks);
+          }
+          if (refreshed.effects?.aiPermissionMode && isNewer) {
+            setAiPermissionMode(refreshed.effects.aiPermissionMode);
+          }
+        }
+
+        const vid = refreshed.videoId ?? video?.id ?? null;
+        if (vid && (!video || video.id !== vid || sourceUnavailableRef.current)) {
+          const restoredVideo = await api.getVideo(vid).catch(() => null);
+          if (!cancelled && restoredVideo) {
+            sourceUnavailableRef.current = false;
+            setVideo(restoredVideo);
+            setMediaUrl(api.videoFileUrl(vid));
+          }
+        }
+        if (vid) {
+          const [freshMoments, freshClips] = await Promise.all([
+            api.listMoments(vid).catch(() => null),
+            api.listClips(vid).catch(() => null),
+          ]);
+          if (!cancelled) {
+            if (freshMoments) setMoments(freshMoments);
+            if (freshClips) {
+              setClips(freshClips);
+              serverClipIds.current = new Set(freshClips.map((c) => c.id));
+              setSelectedClipId((cur) => cur ?? freshClips[0]?.id ?? null);
+            }
+          }
+        }
+      }
+    };
 
     const poll = async () => {
       if (cancelled) return;
@@ -3124,33 +3206,11 @@ export default function Editor() {
             } else if (!prog.paused && prog.active && stoppedActionRef.current) {
               clearStoppedAction();
             }
-            if (remoteWasActiveRef.current && !prog.active && !prog.paused) {
+            const finishedRemote = remoteWasActiveRef.current && !prog.active && !prog.paused;
+            if (finishedRemote) {
               remoteWasActiveRef.current = false;
-              const refreshed = await api.getProject(targetProjectId).catch(() => null);
-              if (!cancelled && refreshed) {
-                if (refreshed.clips) {
-                  setClips(refreshed.clips);
-                  serverClipIds.current = new Set(refreshed.clips.map((c) => c.id));
-                }
-                if (refreshed.status) setProjectStatus(refreshed.status);
-                if (refreshed.postUrl) setProjectPostUrl(refreshed.postUrl);
-                if (refreshed.postId) setProjectPostId(refreshed.postId);
-                const vid = refreshed.videoId ?? video?.id;
-                if (vid) {
-                  const [freshMoments, freshClips] = await Promise.all([
-                    api.listMoments(vid).catch(() => null),
-                    api.listClips(vid).catch(() => null),
-                  ]);
-                  if (!cancelled) {
-                    if (freshMoments) setMoments(freshMoments);
-                    if (freshClips) {
-                      setClips(freshClips);
-                      serverClipIds.current = new Set(freshClips.map((c) => c.id));
-                    }
-                  }
-                }
-              }
             }
+            void syncProjectContent(finishedRemote);
           }
           remoteWasActiveRef.current = Boolean(prog.active);
         }
@@ -3161,10 +3221,20 @@ export default function Editor() {
       }
     };
 
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === "visible") {
+        void syncProjectContent(true);
+      }
+    };
+    window.addEventListener("focus", onFocusOrVisible);
+    document.addEventListener("visibilitychange", onFocusOrVisible);
+
     timer = window.setTimeout(() => void poll(), localTaskActive || remoteWasActiveRef.current ? 2500 : 4000);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
+      window.removeEventListener("focus", onFocusOrVisible);
+      document.removeEventListener("visibilitychange", onFocusOrVisible);
     };
   }, [projectId, localTaskActive, video?.id]);
 
