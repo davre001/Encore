@@ -86,16 +86,18 @@ export function loadYouTubeStatus(
   const cached = readCachedYouTubeStatus(userId);
   if (cached) onData(cached);
 
-  const runFetch = (allowFollowUp: boolean) => {
+  const FOLLOW_UP_DELAYS = [700, 1800, 3500];
+
+  const runFetch = (followUpIndex: number) => {
     fetchYouTubeStatusDeduped(userId)
       .then(({ data, refreshing }) => {
         if (cancelled || !data) return;
         onData(data);
-        if (refreshing && allowFollowUp) {
+        if (refreshing && followUpIndex < FOLLOW_UP_DELAYS.length) {
           if (followUpTimer !== null) window.clearTimeout(followUpTimer);
           followUpTimer = window.setTimeout(() => {
-            if (!cancelled) runFetch(false);
-          }, 1800);
+            if (!cancelled) runFetch(followUpIndex + 1);
+          }, FOLLOW_UP_DELAYS[followUpIndex]);
         }
       })
       .catch(() => {
@@ -103,17 +105,17 @@ export function loadYouTubeStatus(
       });
   };
 
-  runFetch(true);
+  runFetch(0);
 
   const pollIntervalMs = options?.pollIntervalMs ?? 0;
   if (pollIntervalMs > 0) {
     pollTimer = window.setInterval(() => {
-      if (!document.hidden) runFetch(true);
+      if (!document.hidden) runFetch(0);
     }, pollIntervalMs);
   }
 
   const onVisibleOrFocus = () => {
-    if (!document.hidden) runFetch(true);
+    if (!document.hidden) runFetch(0);
   };
   document.addEventListener("visibilitychange", onVisibleOrFocus);
   window.addEventListener("focus", onVisibleOrFocus);

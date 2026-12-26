@@ -920,6 +920,46 @@ export async function deactivateAccount(): Promise<{ message: string }> {
   return handleResponse<{ message: string }>(res);
 }
 
+/** Step 1 of deactivation: email a 6-digit OTP code. */
+export async function requestDeactivationCode(
+  reason = "",
+): Promise<{ message: string }> {
+  const res = await fetch(`${API}/auth/account/deactivate/request-code`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json", ...userHeaders() },
+    body: JSON.stringify({ reason }),
+  });
+  return handleResponse<{ message: string }>(res);
+}
+
+/** Verify the 6-digit deactivation OTP before showing the exit reason step. */
+export async function verifyDeactivationCode(
+  code: string,
+): Promise<{ message: string }> {
+  const res = await fetch(`${API}/auth/account/deactivate/verify-code`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json", ...userHeaders() },
+    body: JSON.stringify({ code }),
+  });
+  return handleResponse<{ message: string }>(res);
+}
+
+/** Step 2 of deactivation: record reason and schedule deletion in 7 days. */
+export async function confirmAccountDeactivation(
+  reason: string,
+  code?: string,
+): Promise<{ message: string }> {
+  const res = await fetch(`${API}/auth/account/deactivate/confirm`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json", ...userHeaders() },
+    body: JSON.stringify({ reason, ...(code ? { code } : {}) }),
+  });
+  return handleResponse<{ message: string }>(res);
+}
+
 /** Request a 6-digit password reset verification code. */
 export async function forgotPassword(input: {
   email: string;

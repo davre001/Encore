@@ -1,24 +1,27 @@
 "use client";
 
 import { GrainGradient } from "@paper-design/shaders-react";
-import { AlertCircle, ArrowLeft, CheckCircle2, KeyRound, Loader2, Mail, X } from "lucide-react";
+import { AlertCircle, ArrowLeft, KeyRound, Loader2, Mail, X } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState, type ChangeEvent, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from "react";
 import {
   exchangeGitHubCode,
   requestEmailCode,
   startGitHubAuth,
   verifyEmailCode,
 } from "@/api/client";
+import { DominoCode } from "@/components/ui/domino-code";
 import { useAuth } from "@/context/AuthContext";
 import { useGoogleSignIn } from "@/hooks/useGoogleSignIn";
 import {
+  extractHttpStatus,
   formatAuthError,
   formatHttpStatusError,
   USER_CANCELED_MESSAGE,
 } from "@/lib/authErrors";
 import { signInWithPasskey, supportsPasskeys } from "@/lib/passkey";
+import type { AuthSession } from "@/types";
 
 export interface AuthSectionOneProps {
   mode?: "signin" | "signup";
@@ -38,11 +41,10 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
   const [email, setEmail] = useState("");
 
   const [otpModalOpen, setOtpModalOpen] = useState(false);
-  const [otpCode, setOtpCode] = useState("");
-  const [otpError, setOtpError] = useState<string | null>(null);
-  const [verifyingOtp, setVerifyingOtp] = useState(false);
-  const [resendingOtp, setResendingOtp] = useState(false);
-  const [resentNotice, setResentNotice] = useState<string | null>(null);
+  const [otpSessionKey, setOtpSessionKey] = useState(0);
+  const [otpFailedStatus, setOtpFailedStatus] = useState(500);
+  const pendingSessionRef = useRef<AuthSession | null>(null);
+  const verifyingOtpRef = useRef(false);
 
   useEffect(() => {
     setMounted(true);
@@ -87,18 +89,22 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
     }
   }, [router, signIn]);
 
+  const closeOtpModal = useCallback(() => {
+    if (verifyingOtpRef.current) return;
+    pendingSessionRef.current = null;
+    setOtpModalOpen(false);
+  }, []);
+
   useEffect(() => {
     if (!otpModalOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        setOtpModalOpen(false);
-        setOtpError(null);
-        setResentNotice(null);
+        closeOtpModal();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [otpModalOpen]);
+  }, [otpModalOpen, closeOtpModal]);
 
   const handleGoogleSignIn = () => {
     setError(null);
@@ -131,11 +137,9 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
     }
   };
 
-  const handleRequestOtp = async (e?: FormEvent, isResend = false) => {
-    if (e) e.preventDefault();
+  const handleRequestOtp = async (e: FormEvent) => {
+    e.preventDefault();
     setError(null);
-    setOtpError(null);
-    setResentNotice(null);
 
     const normalizedEmail = email.trim().toLowerCase();
     if (!normalizedEmail || !normalizedEmail.includes("@")) {
@@ -143,60 +147,18 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
       return;
     }
 
-    if (isResend) {
-      setResendingOtp(true);
-    } else {
-      setLoading(true);
-    }
-
+    setLoading(true);
     try {
       await requestEmailCode(normalizedEmail);
-      setOtpCode("");
+      pendingSessionRef.current = null;
+      setOtpFailedStatus(500);
+      setOtpSessionKey((k) => k + 1);
       setOtpModalOpen(true);
-      if (isResend) {
-        setResentNotice("A fresh verification code has been sent.");
-      }
     } catch (err: unknown) {
-      const message = formatAuthError(err);
-      if (isResend) {
-        setOtpError(message);
-      } else {
-        setError(message);
-      }
+      setError(formatAuthError(err));
     } finally {
       setLoading(false);
-      setResendingOtp(false);
     }
-  };
-
-  const handleVerifyOtp = async (e: FormEvent) => {
-    e.preventDefault();
-    setOtpError(null);
-    setResentNotice(null);
-
-    const normalizedEmail = email.trim().toLowerCase();
-    const trimmedCode = otpCode.trim();
-    if (!/^\d{6}$/.test(trimmedCode)) {
-      setOtpError(formatHttpStatusError(400));
-      return;
-    }
-
-    setVerifyingOtp(true);
-    try {
-      const session = await verifyEmailCode(normalizedEmail, trimmedCode);
-      signIn(session, true);
-      router.replace(session.user.onboarded ? "/home" : "/onboarding");
-    } catch (err: unknown) {
-      setOtpError(formatAuthError(err));
-    } finally {
-      setVerifyingOtp(false);
-    }
-  };
-
-  const closeOtpModal = () => {
-    setOtpModalOpen(false);
-    setOtpError(null);
-    setResentNotice(null);
   };
 
   const heading = mode === "signup" ? "Create an account" : "Welcome back";
@@ -264,7 +226,7 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
 
             <div className="my-7 text-center text-base font-medium text-white/50">or</div>
 
-            <form className="space-y-3" onSubmit={(e) => void handleRequestOtp(e, false)}>
+            <form className="space-y-3" onSubmit={(e) => void handleRequestOtp(e)}>
               <FieldBox
                 label="Email"
                 hideLabel
@@ -339,116 +301,77 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
 
       {otpModalOpen ? (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
           onClick={closeOtpModal}
         >
           <div
             role="dialog"
             aria-modal="true"
-            aria-labelledby="check-email-title"
-            className="w-full max-w-md rounded-2xl border border-white/15 bg-[#0e0f12] p-6 text-white shadow-2xl"
+            aria-label="Check your email"
+            className="relative flex w-full max-w-96 items-center justify-center"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-start justify-between gap-4">
-              <span className="inline-flex size-11 shrink-0 items-center justify-center rounded-xl border border-white/15 bg-white/10 text-white">
-                <Mail className="size-5" aria-hidden="true" />
-              </span>
-              <button
-                type="button"
-                onClick={closeOtpModal}
-                aria-label="Close"
-                className="inline-flex size-8 cursor-pointer items-center justify-center rounded-lg text-white/50 transition-colors hover:bg-white/10 hover:text-white"
-              >
-                <X className="size-4" aria-hidden="true" />
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={closeOtpModal}
+              aria-label="Close"
+              className="absolute top-3 right-3 z-40 inline-flex size-8 cursor-pointer items-center justify-center rounded-lg text-white/55 transition-colors hover:bg-white/10 hover:text-white"
+            >
+              <X className="size-4" aria-hidden="true" />
+            </button>
 
-            <h2 id="check-email-title" className="mt-4 text-xl font-semibold tracking-[-0.02em]">
-              Check your email
-            </h2>
-            <p className="mt-2 text-sm leading-relaxed text-white/65">
-              We sent a 6-digit verification code to{" "}
-              <span className="font-medium text-white">{email.trim().toLowerCase()}</span>. Enter
-              it below to continue. It expires in 15 minutes.
-            </p>
-
-            <form className="mt-5 space-y-4" onSubmit={handleVerifyOtp}>
-              <FieldBox
-                label="OTP code"
-                type="text"
-                inputMode="numeric"
-                maxLength={6}
-                autoComplete="one-time-code"
-                autoFocus
-                value={otpCode}
-                onChange={(e) => {
-                  setOtpError(null);
-                  setOtpCode(e.target.value.replace(/\D/g, "").slice(0, 6));
-                }}
-                placeholder="123456"
-                required
-              />
-
-              {otpError ? (
-                <div
-                  role="alert"
-                  className="flex items-start gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-200"
-                >
-                  <AlertCircle className="mt-0.5 size-4 shrink-0 text-red-400" aria-hidden="true" />
-                  <span>{otpError}</span>
-                </div>
-              ) : null}
-
-              {resentNotice ? (
-                <div
-                  role="status"
-                  className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200"
-                >
-                  <CheckCircle2 className="size-4 shrink-0 text-emerald-400" aria-hidden="true" />
-                  <span>{resentNotice}</span>
-                </div>
-              ) : null}
-
-              <div className="space-y-1.5 text-xs leading-relaxed text-white/60">
-                <p>
-                  Not seeing the email in your inbox?{" "}
-                  <button
-                    type="button"
-                    disabled={resendingOtp || verifyingOtp}
-                    onClick={() => void handleRequestOtp(undefined, true)}
-                    className="cursor-pointer font-medium text-[#FC7819] underline underline-offset-2 transition-opacity hover:opacity-80 disabled:opacity-50"
-                  >
-                    {resendingOtp ? "Sending…" : "Try sending again."}
-                  </button>
-                </p>
-                <p>
-                  Wrong email?{" "}
-                  <button
-                    type="button"
-                    disabled={verifyingOtp}
-                    onClick={closeOtpModal}
-                    className="cursor-pointer font-medium text-[#FC7819] underline underline-offset-2 transition-opacity hover:opacity-80 disabled:opacity-50"
-                  >
-                    Change email address
-                  </button>
-                </p>
-              </div>
-
-              <button
-                type="submit"
-                disabled={verifyingOtp}
-                className="flex h-11 w-full cursor-pointer items-center justify-center rounded-[10px] border border-white/40 bg-white text-base font-medium text-black transition-colors hover:bg-white/85 disabled:cursor-not-allowed disabled:opacity-70"
-              >
-                {verifyingOtp ? (
-                  <>
-                    <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-                    <span className="sr-only">Verifying</span>
-                  </>
-                ) : (
-                  "Verify"
-                )}
-              </button>
-            </form>
+            <DominoCode
+              key={otpSessionKey}
+              glass
+              autoFocus
+              length={6}
+              cooldown={30}
+              logo={
+                <span className="inline-flex size-11 items-center justify-center rounded-xl border border-white/15 bg-white/10 text-white">
+                  <Mail className="size-5" aria-hidden="true" />
+                </span>
+              }
+              copy={{
+                title: "Check your email",
+                description: `Enter the {length}-digit code sent to ${email.trim().toLowerCase()}.`,
+                submit: "Verify",
+                checking: "Verifying",
+                done: "Verified",
+                wrong: formatHttpStatusError(400),
+                failed: formatHttpStatusError(otpFailedStatus),
+                incomplete: formatHttpStatusError(400),
+                back: "Change email address",
+              }}
+              onVerify={async (code) => {
+                const normalizedEmail = email.trim().toLowerCase();
+                verifyingOtpRef.current = true;
+                try {
+                  const session = await verifyEmailCode(normalizedEmail, code);
+                  pendingSessionRef.current = session;
+                  return true;
+                } catch (err: unknown) {
+                  verifyingOtpRef.current = false;
+                  const status = extractHttpStatus(err);
+                  if (status === 400 || status === 422) {
+                    return false;
+                  }
+                  setOtpFailedStatus(status ?? 503);
+                  throw err;
+                }
+              }}
+              onSuccess={() => {
+                const session = pendingSessionRef.current;
+                pendingSessionRef.current = null;
+                verifyingOtpRef.current = false;
+                if (!session) return;
+                signIn(session, true);
+                router.replace(session.user.onboarded ? "/home" : "/onboarding");
+              }}
+              onResend={() => {
+                void requestEmailCode(email.trim().toLowerCase()).catch(() => {});
+              }}
+              onBack={closeOtpModal}
+            />
           </div>
         </div>
       ) : null}

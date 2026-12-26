@@ -253,6 +253,11 @@ export default function InteractiveWalkthrough({
     };
   }, [rect, vp.width, vp.height]);
 
+  const blurClipPath = useMemo(() => {
+    if (!cutout) return undefined;
+    return `polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, ${cutout.left}px ${cutout.top}px, ${cutout.left}px ${cutout.bottom}px, ${cutout.right}px ${cutout.bottom}px, ${cutout.right}px ${cutout.top}px, ${cutout.left}px ${cutout.top}px)`;
+  }, [cutout]);
+
   const popoverStyle = useMemo<CSSProperties>(() => {
     const cardWidth = Math.min(380, Math.max(280, vp.width - VIEWPORT_MARGIN * 2));
     const clampedH = Math.min(cardHeight, Math.max(120, vp.height - VIEWPORT_MARGIN * 2));
@@ -358,6 +363,15 @@ export default function InteractiveWalkthrough({
             className="fixed inset-0"
             onClick={onClose}
           >
+            <div
+              aria-hidden="true"
+              className="pointer-events-none fixed inset-0"
+              style={{
+                backdropFilter: "blur(6px)",
+                WebkitBackdropFilter: "blur(6px)",
+                clipPath: blurClipPath,
+              }}
+            />
             <svg
               className="block h-full w-full"
               viewBox={`0 0 ${vp.width} ${vp.height}`}
@@ -391,7 +405,7 @@ export default function InteractiveWalkthrough({
                 y="0"
                 width={vp.width}
                 height={vp.height}
-                fill="rgba(0, 0, 0, 0.72)"
+                fill="rgba(0, 0, 0, 0.48)"
                 mask="url(#encore-tour-mask)"
               />
             </svg>
@@ -437,9 +451,13 @@ export default function InteractiveWalkthrough({
             }
             style={{
               ...popoverStyle,
-              background: "linear-gradient(180deg, #141419 0%, #0b0b0e 100%)",
+              background:
+                "linear-gradient(180deg, rgba(255, 255, 255, 0.12) 0%, rgba(16, 16, 22, 0.32) 100%)",
+              backdropFilter: "blur(26px) saturate(165%)",
+              WebkitBackdropFilter: "blur(26px) saturate(165%)",
+              border: "1px solid rgba(255, 255, 255, 0.22)",
               boxShadow:
-                "0 0 0 1px rgba(255,255,255,0.12), 0 24px 60px -18px rgba(0,0,0,0.9)",
+                "inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 24px 60px -18px rgba(0, 0, 0, 0.65)",
             }}
             className="z-[910] max-h-[calc(100vh-2rem)] overflow-y-auto rounded-2xl p-5 text-white outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
           >
@@ -505,7 +523,7 @@ export default function InteractiveWalkthrough({
             </h2>
             <p
               id="encore-tour-desc"
-              className="mt-1.5 text-[13.5px] leading-relaxed text-zinc-300"
+              className="mt-1.5 text-[13.5px] leading-relaxed text-zinc-100/90"
             >
               {step.description}
             </p>

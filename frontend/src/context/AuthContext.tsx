@@ -307,8 +307,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             </p>
             <button
               type="button"
-              className="btn btn--primary"
-              style={{ width: "100%", justifyContent: "center" }}
+              style={{
+                width: "100%",
+                padding: "0.75rem 1.25rem",
+                borderRadius: "10px",
+                border: "1px solid #ffffff",
+                background: "#ffffff",
+                color: "#000000",
+                fontWeight: 600,
+                fontSize: "0.92rem",
+                cursor: "pointer",
+                backdropFilter: "none",
+                WebkitBackdropFilter: "none",
+                boxShadow: "none",
+              }}
               onClick={handleRelogin}
             >
               Log in again

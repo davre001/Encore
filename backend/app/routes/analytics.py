@@ -101,22 +101,22 @@ def _compute_analytics(
             ]
         experience_level = "new"
         subscriber_count = 0
+        dirty = False
         if user_id:
             db_user = db.query(User).filter(User.id == user_id).first()
             if db_user:
                 if db_user.experience_level in ("new", "intermediate", "expert"):
                     experience_level = db_user.experience_level
                 subscriber_count = int(db_user.subscriber_count or 0)
-                if subscriber_count == 0:
-                    yt_conn = storage.get_youtube_connection(user_id)
-                    yt_subs = yt_conn.get("subscriberCount") if yt_conn else None
-                    if yt_subs is not None and int(yt_subs) > 0:
-                        subscriber_count = int(yt_subs)
-                        db_user.subscriber_count = subscriber_count
+                yt_conn = storage.get_youtube_connection(user_id)
+                yt_subs = yt_conn.get("subscriberCount") if yt_conn else None
+                if yt_subs is not None and int(yt_subs) != subscriber_count:
+                    subscriber_count = max(0, int(yt_subs))
+                    db_user.subscriber_count = subscriber_count
+                    dirty = True
 
         user_median = int(statistics.median(live_views)) if live_views else 0
 
-        dirty = False
         for row in post_rows:
             yt = live_yt.get(row.post_id) if row.post_id else None
             published_at = (yt.get("publishedAt") if yt else None) or row.created_at

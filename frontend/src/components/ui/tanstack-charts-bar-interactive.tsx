@@ -53,7 +53,7 @@ const HALF_DAY_MS = 12 * 60 * 60 * 1000;
 
 const motionRenderer = motion({
   initial: "always",
-  transition: { type: "spring", stiffness: 140, damping: 16, mass: 0.8 },
+  transition: { type: "spring", stiffness: 140, damping: 22, mass: 0.8 },
 });
 
 const formatShortDate = (date: Date) =>
@@ -156,14 +156,22 @@ export const BarChartInteractive = ({
     const [rawMin, rawMax] = extent(rows, (d) => d.date);
     if (xMode === "time" && (!rawMin || !rawMax)) return null;
 
+    const sortedTimes = Array.from(new Set(rows.map((r) => r.date.getTime()))).sort(
+      (a, b) => a - b,
+    );
+    let minStepMs = HALF_DAY_MS * 2;
+    for (let i = 1; i < sortedTimes.length; i += 1) {
+      const gap = sortedTimes[i] - sortedTimes[i - 1];
+      if (gap > 0 && gap < minStepMs) minStepMs = gap;
+    }
+    const padMs = Math.round(minStepMs * 0.55);
+
     const xDomain: [Date, Date] =
       rawMin && rawMax
-        ? rawMin.getTime() === rawMax.getTime()
-          ? [
-              new Date(rawMin.getTime() - HALF_DAY_MS),
-              new Date(rawMax.getTime() + HALF_DAY_MS),
-            ]
-          : [rawMin, rawMax]
+        ? [
+            new Date(rawMin.getTime() - padMs),
+            new Date(rawMax.getTime() + padMs),
+          ]
         : [new Date(), new Date()];
 
     const barMark =
@@ -220,7 +228,7 @@ export const BarChartInteractive = ({
           transition: {
             type: "spring",
             stiffness: 140,
-            damping: 16,
+            damping: 22,
             mass: 0.8,
           },
         },
@@ -284,7 +292,7 @@ export const BarChartInteractive = ({
               key={key}
               type="button"
               data-active={activeTab === key}
-              className="backdrop-blur-md bg-white/[0.025] hover:bg-white/[0.08] data-[active=true]:bg-white/[0.13] data-[active=true]:shadow-[inset_0_1px_0_rgba(255,255,255,0.24)] flex flex-1 cursor-pointer flex-col justify-center gap-1 border-t border-border px-6 py-4 text-left transition-all even:border-l sm:border-t-0 sm:border-l sm:px-7 sm:py-6"
+              className="backdrop-blur-md bg-white/[0.025] hover:bg-white/[0.08] data-[active=true]:bg-white/[0.13] data-[active=true]:shadow-[inset_0_1px_0_rgba(255,255,255,0.24)] flex flex-1 cursor-pointer flex-col justify-center gap-1 border-t border-border px-6 py-4 text-left transition-all focus:outline-none even:border-l sm:border-t-0 sm:border-l sm:px-7 sm:py-6"
               onClick={() => setActiveTab(key)}
             >
               <span className="text-muted-foreground text-xs tracking-wider uppercase whitespace-nowrap">
@@ -308,7 +316,10 @@ export const BarChartInteractive = ({
         </div>
 
         {definition ? (
-          <div className="w-full" style={{ height }}>
+          <div
+            className="w-full outline-none [&_.ts-chart-host]:outline-none [&_.ts-chart-surface]:outline-none [&_svg]:outline-none [&_svg:focus]:outline-none [&_svg:focus-visible]:outline-none"
+            style={{ height }}
+          >
             <Chart
               definition={definition}
               renderer={motionRenderer}

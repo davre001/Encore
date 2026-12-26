@@ -8,10 +8,13 @@ should require a connected user before calling publish for real posting.
 from __future__ import annotations
 
 import os
+import threading
 import time
 from datetime import datetime
 from functools import partial
 from typing import Optional
+
+import httpx
 
 try:
     from google.auth.transport.requests import Request
@@ -291,19 +294,96 @@ def batch_stats(video_ids: list[str], user_id: Optional[str] = None) -> dict[str
     return results
 
 
-def channel_stats(user_id: Optional[str] = None) -> dict:
-    """Fetch the connected YouTube channel's title, id, and subscriber count."""
-    refresh_token = _refresh_token_for_user(user_id)
-    if not refresh_token:
-        return {}
+_TOKEN_LOCK = threading.Lock()
+_ACCESS_TOKENS: dict[str, tuple[str, float]] = {}
+
+
+def _get_access_token(
+    refresh_token: str,
+    user_id: Optional[str] = None,
+    *,
+    force_refresh: bool = False,
+) -> Optional[str]:
+    """Return a cached Google OAuth access token, refreshing it via HTTP when expired."""
+    now = time.monotonic()
+    if not force_refresh:
+        with _TOKEN_LOCK:
+            cached = _ACCESS_TOKENS.get(refresh_token)
+            if cached and cached[1] > now:
+                return cached[0]
+
     try:
-        response = (
-            _service(refresh_token, user_id)
-            .channels()
-            .list(part="snippet,statistics", mine=True)
-            .execute()
+        with httpx.Client(timeout=10.0) as client:
+            res = client.post(
+                "https://oauth2.googleapis.com/token",
+                data={
+                    "client_id": YOUTUBE_CLIENT_ID,
+                    "client_secret": YOUTUBE_CLIENT_SECRET,
+                    "refresh_token": refresh_token,
+                    "grant_type": "refresh_token",
+                },
+            )
+    except Exception:
+        return None
+
+    if res.status_code in (400, 401):
+        try:
+            body = res.json()
+        except ValueError:
+            body = {}
+        if body.get("error") == "invalid_grant":
+            with _TOKEN_LOCK:
+                _ACCESS_TOKENS.pop(refresh_token, None)
+            if user_id:
+                storage.delete_youtube_connection(user_id, expected_refresh_token=refresh_token)
+        return None
+
+    if res.status_code != 200:
+        return None
+
+    try:
+        data = res.json()
+    except ValueError:
+        return None
+    access_token = data.get("access_token")
+    if not access_token:
+        return None
+    expires_in = int(data.get("expires_in") or 3600)
+    with _TOKEN_LOCK:
+        _ACCESS_TOKENS[refresh_token] = (
+            str(access_token),
+            time.monotonic() + max(60, expires_in - 120),
         )
-        items = response.get("items") or []
+    return str(access_token)
+
+
+def channel_stats(user_id: Optional[str] = None) -> dict:
+    """Fetch the connected YouTube channel's title, id, and live subscriber count."""
+    refresh_token = _refresh_token_for_user(user_id)
+    if not (YOUTUBE_CLIENT_ID.strip() and YOUTUBE_CLIENT_SECRET.strip() and refresh_token):
+        return {}
+
+    for force in (False, True):
+        token = _get_access_token(refresh_token, user_id=user_id, force_refresh=force)
+        if not token:
+            return {}
+        try:
+            with httpx.Client(timeout=10.0) as client:
+                response = client.get(
+                    "https://www.googleapis.com/youtube/v3/channels",
+                    params={"part": "snippet,statistics", "mine": "true"},
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+        except Exception:
+            return {}
+        if response.status_code == 401 and not force:
+            continue
+        if response.status_code != 200:
+            return {}
+        try:
+            items = response.json().get("items") or []
+        except ValueError:
+            return {}
         if not items:
             return {}
         channel = items[0]
@@ -314,6 +394,5 @@ def channel_stats(user_id: Optional[str] = None) -> dict:
             "channelTitle": snippet.get("title") or None,
             "subscriberCount": int(stat.get("subscriberCount") or 0),
         }
-    except (HttpError, RuntimeError, ValueError, KeyError, OSError):
-        return {}
+    return {}
 

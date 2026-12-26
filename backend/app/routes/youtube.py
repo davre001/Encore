@@ -141,11 +141,14 @@ def youtube_status(
     response: Response,
     user_id: str = Depends(get_user_id),
 ) -> YouTubeStatus:
-    """Return cached YouTube status instantly and refresh live subscriber count in background."""
+    """Return YouTube status immediately, syncing inline on first load if count is unset/0."""
     connection = storage.get_youtube_connection(user_id)
     if connection and connection.get("refreshToken"):
-        age = time.monotonic() - _YT_REFRESHED_AT.get(user_id, 0.0)
-        if connection.get("subscriberCount") is None or age >= _YT_STATUS_TTL_S:
+        never_synced = user_id not in _YT_REFRESHED_AT
+        stored_subs = connection.get("subscriberCount")
+        if never_synced and (stored_subs is None or int(stored_subs) == 0):
+            _sync_channel_stats(user_id)
+        elif time.monotonic() - _YT_REFRESHED_AT.get(user_id, 0.0) >= _YT_STATUS_TTL_S:
             if _schedule_channel_refresh(user_id):
                 response.headers["X-YouTube-Refreshing"] = "1"
     return _status(user_id)

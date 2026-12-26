@@ -23,6 +23,9 @@ class User(Base):
     onboarded = Column(Boolean, nullable=False, default=False)
     auth_provider = Column(String, nullable=False, default="local")
     created_at = Column(BigInteger, nullable=False, default=lambda: int(time.time() * 1000))
+    deactivated_at = Column(BigInteger, nullable=True)
+    deletion_scheduled_at = Column(BigInteger, nullable=True)
+    deactivation_reason = Column(Text, nullable=True)
 
     def check_password(self, password: str) -> bool:
         """Check plain password against stored hash."""

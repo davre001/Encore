@@ -239,3 +239,16 @@
     overflow-x: auto;
   }
 }
+
+.ts-chart-host,
+.ts-chart-host:focus,
+.ts-chart-host:focus-visible,
+.ts-chart-surface,
+.ts-chart-surface:focus,
+.ts-chart-surface:focus-visible,
+.ts-chart,
+.ts-chart:focus,
+.ts-chart:focus-visible,
+.ts-chart *:focus {
+  outline: none !important;
+}

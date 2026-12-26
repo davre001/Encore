@@ -39,10 +39,28 @@ from .routes import (
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    import threading
+
     storage.ensure_dirs()
     init_db()
+    try:
+        auth.purge_expired_deactivated_accounts()
+    except Exception:
+        pass
+
+    stop_event = threading.Event()
+
+    def _purge_loop() -> None:
+        while not stop_event.wait(3600):
+            try:
+                auth.purge_expired_deactivated_accounts()
+            except Exception:
+                pass
+
+    threading.Thread(target=_purge_loop, daemon=True).start()
     review_mailer.start_background_mailer()
     yield
+    stop_event.set()
 
 
 app = FastAPI(

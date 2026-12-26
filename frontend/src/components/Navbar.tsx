@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { AnimatePresence, motion } from "motion/react";
@@ -40,7 +41,22 @@ function NavbarContent() {
   const { user, signOut } = useAuth();
   const { open, setOpen } = useSidebar();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [signOutConfirmOpen, setSignOutConfirmOpen] = useState(false);
+  const [mounted, setMounted] = useState(false);
   const accountRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+
+  useEffect(() => {
+    if (!signOutConfirmOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSignOutConfirmOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [signOutConfirmOpen]);
 
   const initial = (user?.name ?? "?").slice(0, 1).toUpperCase();
 
@@ -67,9 +83,14 @@ function NavbarContent() {
     setOpen(false);
   }, [pathname, setOpen]);
 
-  function handleSignOut() {
+  function requestSignOut() {
     setMenuOpen(false);
     setOpen(false);
+    setSignOutConfirmOpen(true);
+  }
+
+  function handleConfirmSignOut() {
+    setSignOutConfirmOpen(false);
     signOut();
     router.push("/");
   }
@@ -193,7 +214,7 @@ function NavbarContent() {
                 type="button"
                 role="menuitem"
                 className="side__menu-item is-danger"
-                onClick={handleSignOut}
+                onClick={requestSignOut}
               >
                 <LogOut aria-hidden="true" />
                 Log out
@@ -230,6 +251,56 @@ function NavbarContent() {
           ) : null}
         </button>
       </div>
+
+      {mounted
+        ? createPortal(
+            <AnimatePresence>
+              {signOutConfirmOpen ? (
+                <motion.div
+                  key="nav-signout-modal"
+                  className="profile__modal-backdrop profile__modal-backdrop--solid"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.16, ease: EASE }}
+                  onClick={() => setSignOutConfirmOpen(false)}
+                >
+                  <motion.div
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby="nav-signout-title"
+                    className="profile__modal profile__modal--solid"
+                    initial={{ opacity: 0, scale: 0.97, y: 8 }}
+                    animate={{ opacity: 1, scale: 1, y: 0 }}
+                    exit={{ opacity: 0, scale: 0.97, y: 6 }}
+                    transition={{ duration: 0.18, ease: EASE }}
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <h3 id="nav-signout-title">Sign out of Encore?</h3>
+                    <p>You will need to sign in again to access your projects and analytics.</p>
+                    <div className="profile__modal-actions">
+                      <button
+                        type="button"
+                        className="btn btn--ghost profile__compact-btn"
+                        onClick={() => setSignOutConfirmOpen(false)}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn--primary profile__compact-btn"
+                        onClick={handleConfirmSignOut}
+                      >
+                        Sign out
+                      </button>
+                    </div>
+                  </motion.div>
+                </motion.div>
+              ) : null}
+            </AnimatePresence>,
+            document.body,
+          )
+        : null}
     </SidebarBody>
   );
 }

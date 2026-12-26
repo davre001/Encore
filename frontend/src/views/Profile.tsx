@@ -5,9 +5,11 @@ import { createPortal } from "react-dom";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { AnimatePresence, motion } from "motion/react";
-import { Check, Loader2, Lock, LogOut, Sparkles, Trash2, Upload } from "lucide-react";
+import { Check, Loader2, Lock, LogOut, ShieldAlert, Sparkles, Trash2, Upload } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import * as api from "@/api/client";
+import { DominoCode } from "@/components/ui/domino-code";
+import { extractHttpStatus } from "@/lib/authErrors";
 import { loadYouTubeStatus, readCachedYouTubeStatus } from "@/lib/youtubeCache";
 import type { ExperienceLevel, YouTubeStatus } from "@/types";
 import Reveal from "@/components/motion/Reveal";
@@ -36,6 +38,16 @@ const NICHE_OPTIONS = [
   "Art & Design",
   "News & Commentary",
   "Sports",
+  "Other",
+];
+
+const DEACTIVATE_REASONS = [
+  "I don't use Encore often enough",
+  "Missing features I need",
+  "Switching to another video editor",
+  "Taking a break from creating content",
+  "Privacy or data concerns",
+  "Too difficult to use",
   "Other",
 ];
 
@@ -97,9 +109,17 @@ export default function Profile() {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
 
+  const [signOutOpen, setSignOutOpen] = useState(false);
+
   const [deactivateOpen, setDeactivateOpen] = useState(false);
-  const [deactivateInput, setDeactivateInput] = useState("");
+  const [deactivateStep, setDeactivateStep] = useState<"otp" | "reason">("otp");
+  const [deactivateReason, setDeactivateReason] = useState("");
+  const [deactivateOther, setDeactivateOther] = useState("");
+  const [deactivateOtpKey, setDeactivateOtpKey] = useState(0);
+  const [sendingDeactivateCode, setSendingDeactivateCode] = useState(false);
+  const [verifyingDeactivateCode, setVerifyingDeactivateCode] = useState(false);
   const [deactivating, setDeactivating] = useState(false);
+  const [deactivateStartError, setDeactivateStartError] = useState<string | null>(null);
   const [deactivateError, setDeactivateError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -141,7 +161,7 @@ export default function Profile() {
           updateUser(syncPatch);
         }
       },
-      { pollIntervalMs: 20_000 },
+      { pollIntervalMs: 15_000 },
     );
     return cancel;
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -154,15 +174,18 @@ export default function Profile() {
   }, [savedNotice]);
 
   useEffect(() => {
-    if (!deactivateOpen) return;
+    if (!deactivateOpen && !signOutOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !deactivating) {
-        setDeactivateOpen(false);
+      if (event.key === "Escape") {
+        if (signOutOpen) setSignOutOpen(false);
+        else if (!deactivating && !sendingDeactivateCode && !verifyingDeactivateCode) {
+          setDeactivateOpen(false);
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [deactivateOpen, deactivating]);
+  }, [deactivateOpen, signOutOpen, deactivating, sendingDeactivateCode, verifyingDeactivateCode]);
 
   const isDirty = useMemo(() => {
     if (!user) return false;
@@ -256,21 +279,52 @@ export default function Profile() {
   }
 
   function handleSignOut() {
+    setSignOutOpen(false);
     signOut();
     router.push("/");
   }
 
-  async function handleDeactivate() {
-    if (deactivating || deactivateInput.trim() !== "DEACTIVATE") return;
+  function resolvedDeactivateReason(): string {
+    if (deactivateReason === "Other") {
+      return deactivateOther.trim() || "Other";
+    }
+    return deactivateReason.trim();
+  }
+
+  async function openDeactivateModal() {
+    if (sendingDeactivateCode) return;
+    setSendingDeactivateCode(true);
+    setDeactivateStartError(null);
+    try {
+      await api.requestDeactivationCode();
+      setDeactivateReason("");
+      setDeactivateOther("");
+      setDeactivateError(null);
+      setDeactivateOtpKey((k) => k + 1);
+      setDeactivateStep("otp");
+      setDeactivateOpen(true);
+    } catch (err) {
+      setDeactivateStartError(extractApiError(err, "Could not send verification code."));
+    } finally {
+      setSendingDeactivateCode(false);
+    }
+  }
+
+  async function handleConfirmDeactivate() {
+    const reason = resolvedDeactivateReason();
+    if (!reason) {
+      setDeactivateError("Please select a reason before continuing.");
+      return;
+    }
     setDeactivating(true);
     setDeactivateError(null);
     try {
-      await api.deactivateAccount();
+      await api.confirmAccountDeactivation(reason);
       setDeactivateOpen(false);
       signOut();
       router.replace("/");
     } catch (err) {
-      setDeactivateError(extractApiError(err, "Could not deactivate account."));
+      setDeactivateError(extractApiError(err, "Could not deactivate your account."));
     } finally {
       setDeactivating(false);
     }
@@ -471,7 +525,7 @@ export default function Profile() {
 
             <div className="field">
               <label>Experience level</label>
-              <div className="hist__filters" role="radiogroup" aria-label="Experience level">
+              <div className="hist__filters profile__exp-tabs" role="radiogroup" aria-label="Experience level">
                 {EXPERIENCE_OPTIONS.map((option) => (
                   <button
                     key={option.id}
@@ -497,34 +551,45 @@ export default function Profile() {
       <Reveal as="section" className="profile__section">
         <div className="profile__section-meta">
           <h2>Deactivate account</h2>
-          <p>Permanently remove your Encore account, saved projects, and analytics history.</p>
+          <p>
+            Temporarily deactivate your account. It will be permanently deleted after 7 days
+            unless you sign back in.
+          </p>
         </div>
         <div className="profile__card profile__card--danger">
           <p className="profile__danger-copy">
-            Once deactivated, your account, active sessions, projects, and taste memory are
-            removed immediately and cannot be recovered.
+            Deactivating signs you out immediately and schedules permanent deletion in 7 days.
+            If you change your mind, sign back in before the 7th day to reactivate your account
+            with everything intact.
           </p>
           <div className="profile__danger-actions">
             <button
               type="button"
               className="profile__danger-btn"
-              onClick={() => {
-                setDeactivateInput("");
-                setDeactivateError(null);
-                setDeactivateOpen(true);
-              }}
+              disabled={sendingDeactivateCode}
+              onClick={() => void openDeactivateModal()}
             >
-              Deactivate account
+              {sendingDeactivateCode ? (
+                <>
+                  <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                  Sending code...
+                </>
+              ) : (
+                "Deactivate account"
+              )}
             </button>
             <button
               type="button"
               className="btn btn--ghost profile__compact-btn"
-              onClick={handleSignOut}
+              onClick={() => setSignOutOpen(true)}
             >
               <LogOut size={14} aria-hidden="true" />
               Sign out
             </button>
           </div>
+          {deactivateStartError ? (
+            <p className="profile__photo-error">{deactivateStartError}</p>
+          ) : null}
         </div>
       </Reveal>
 
@@ -544,10 +609,6 @@ export default function Profile() {
                   transition={{ duration: reduced ? 0 : 0.22, ease: EASE }}
                 >
                   <span className={`profile__unsaved-msg${saveError ? " is-error" : ""}`}>
-                    <span
-                      className={`profile__unsaved-dot${saveError ? " is-error" : ""}`}
-                      aria-hidden="true"
-                    />
                     <span>{saveError || "You have unsaved changes"}</span>
                   </span>
                   <div className="profile__unsaved-actions">
@@ -582,7 +643,58 @@ export default function Profile() {
           )
         : null}
 
-      {/* Deactivate Account Confirmation Dialog */}
+      {/* Sign Out Confirmation Dialog */}
+      {mounted
+        ? createPortal(
+            <AnimatePresence>
+              {signOutOpen ? (
+                <motion.div
+                  key="signout-modal"
+                  className="profile__modal-backdrop profile__modal-backdrop--solid"
+                  initial={reduced ? { opacity: 1 } : { opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: reduced ? 0 : 0.18, ease: EASE }}
+                  onClick={() => setSignOutOpen(false)}
+                >
+                  <motion.div
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby="signout-title"
+                    className="profile__modal profile__modal--solid"
+                    initial={reduced ? { opacity: 1 } : { opacity: 0, scale: 0.97, y: 8 }}
+                    animate={{ opacity: 1, scale: 1, y: 0 }}
+                    exit={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.97, y: 6 }}
+                    transition={{ duration: reduced ? 0 : 0.2, ease: EASE }}
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <h3 id="signout-title">Sign out of Encore?</h3>
+                    <p>You will need to sign in again to access your projects and analytics.</p>
+                    <div className="profile__modal-actions">
+                      <button
+                        type="button"
+                        className="btn btn--ghost profile__compact-btn"
+                        onClick={() => setSignOutOpen(false)}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn--primary profile__compact-btn"
+                        onClick={handleSignOut}
+                      >
+                        Sign out
+                      </button>
+                    </div>
+                  </motion.div>
+                </motion.div>
+              ) : null}
+            </AnimatePresence>,
+            document.body,
+          )
+        : null}
+
+      {/* Deactivate Account 2-Step Dialog */}
       {mounted
         ? createPortal(
             <AnimatePresence>
@@ -595,60 +707,155 @@ export default function Profile() {
                   exit={{ opacity: 0 }}
                   transition={{ duration: reduced ? 0 : 0.18, ease: EASE }}
                   onClick={() => {
-                    if (!deactivating) setDeactivateOpen(false);
+                    if (!deactivating && !sendingDeactivateCode && !verifyingDeactivateCode) {
+                      setDeactivateOpen(false);
+                    }
                   }}
                 >
-                  <motion.div
-                    role="dialog"
-                    aria-modal="true"
-                    aria-labelledby="deactivate-title"
-                    className="profile__modal"
-                    initial={reduced ? { opacity: 1 } : { opacity: 0, scale: 0.97, y: 8 }}
-                    animate={{ opacity: 1, scale: 1, y: 0 }}
-                    exit={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.97, y: 6 }}
-                    transition={{ duration: reduced ? 0 : 0.2, ease: EASE }}
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <h3 id="deactivate-title">Deactivate your account?</h3>
-                    <p>
-                      This permanently deletes your profile, projects, analytics, and active
-                      sessions. Type <strong>DEACTIVATE</strong> below to confirm.
-                    </p>
-                    <div className="profile__modal-field">
-                      <label htmlFor="deactivate-confirm">Confirmation</label>
-                      <input
-                        id="deactivate-confirm"
-                        value={deactivateInput}
-                        autoComplete="off"
-                        placeholder="DEACTIVATE"
-                        onChange={(e) => {
-                          setDeactivateInput(e.target.value);
+                  {deactivateStep === "otp" ? (
+                    <motion.div
+                      key="deactivate-otp-dialog"
+                      role="dialog"
+                      aria-modal="true"
+                      aria-label="Verify your email to deactivate account"
+                      className="relative flex w-full max-w-96 flex-col items-center"
+                      initial={reduced ? { opacity: 1 } : { opacity: 0, scale: 0.97, y: 8 }}
+                      animate={{ opacity: 1, scale: 1, y: 0 }}
+                      exit={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.97, y: 6 }}
+                      transition={{ duration: reduced ? 0 : 0.2, ease: EASE }}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <DominoCode
+                        key={deactivateOtpKey}
+                        glass
+                        autoFocus
+                        length={6}
+                        cooldown={30}
+                        logo={
+                          <span className="inline-flex size-11 items-center justify-center rounded-xl border border-red-500/25 bg-red-500/10 text-red-300">
+                            <ShieldAlert className="size-5" aria-hidden="true" />
+                          </span>
+                        }
+                        copy={{
+                          title: "Verify your email",
+                          description: `Enter the {length}-digit code sent to ${current.email} to continue.`,
+                          submit: "Continue",
+                          checking: "Verifying",
+                          done: "Verified",
+                          wrong: "Invalid or expired code. Try again.",
+                          failed: "Couldn't verify code. Try again.",
+                          back: "Cancel",
+                        }}
+                        onVerify={async (code) => {
+                          setVerifyingDeactivateCode(true);
+                          try {
+                            await api.verifyDeactivationCode(code);
+                            return true;
+                          } catch (err: unknown) {
+                            setVerifyingDeactivateCode(false);
+                            const status = extractHttpStatus(err);
+                            if (status === 400 || status === 422) {
+                              return false;
+                            }
+                            throw err;
+                          }
+                        }}
+                        onSuccess={() => {
+                          setVerifyingDeactivateCode(false);
                           setDeactivateError(null);
+                          setDeactivateStep("reason");
+                        }}
+                        onResend={() => {
+                          void api.requestDeactivationCode().catch(() => {});
+                        }}
+                        onBack={() => {
+                          if (verifyingDeactivateCode) return;
+                          setDeactivateOpen(false);
                         }}
                       />
-                    </div>
-                    {deactivateError ? (
-                      <p className="profile__photo-error">{deactivateError}</p>
-                    ) : null}
-                    <div className="profile__modal-actions">
-                      <button
-                        type="button"
-                        className="btn btn--ghost profile__compact-btn"
-                        disabled={deactivating}
-                        onClick={() => setDeactivateOpen(false)}
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="button"
-                        className="profile__danger-btn"
-                        disabled={deactivating || deactivateInput.trim() !== "DEACTIVATE"}
-                        onClick={() => void handleDeactivate()}
-                      >
-                        {deactivating ? "Deactivating..." : "Deactivate account"}
-                      </button>
-                    </div>
-                  </motion.div>
+                    </motion.div>
+                  ) : (
+                    <motion.div
+                      key="deactivate-reason-dialog"
+                      role="dialog"
+                      aria-modal="true"
+                      aria-labelledby="deactivate-title"
+                      className="profile__modal"
+                      initial={reduced ? { opacity: 1 } : { opacity: 0, scale: 0.97, y: 8 }}
+                      animate={{ opacity: 1, scale: 1, y: 0 }}
+                      exit={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.97, y: 6 }}
+                      transition={{ duration: reduced ? 0 : 0.2, ease: EASE }}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <h3 id="deactivate-title">We&apos;re so sorry to see you go</h3>
+                      <p>
+                        Before you leave, could you tell us why you want to deactivate your
+                        account?
+                      </p>
+                      <div className="profile__modal-field">
+                        <label htmlFor="deactivate-reason">Reason for deactivating</label>
+                        <select
+                          id="deactivate-reason"
+                          value={deactivateReason}
+                          onChange={(e) => {
+                            setDeactivateReason(e.target.value);
+                            setDeactivateError(null);
+                          }}
+                        >
+                          <option value="">Select a reason</option>
+                          {DEACTIVATE_REASONS.map((option) => (
+                            <option key={option} value={option}>
+                              {option}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      {deactivateReason === "Other" ? (
+                        <div className="profile__modal-field">
+                          <label htmlFor="deactivate-other">Tell us more (optional)</label>
+                          <input
+                            id="deactivate-other"
+                            value={deactivateOther}
+                            placeholder="Share a quick note"
+                            onChange={(e) => setDeactivateOther(e.target.value)}
+                          />
+                        </div>
+                      ) : null}
+                      <p className="profile__grace-note">
+                        After confirmation, you will be logged out and your account will be
+                        permanently deleted in 7 days. Sign back in anytime before the 7th day
+                        to reactivate it.
+                      </p>
+                      {deactivateError ? (
+                        <p className="profile__photo-error">{deactivateError}</p>
+                      ) : null}
+                      <div className="profile__modal-actions">
+                        <button
+                          type="button"
+                          className="btn btn--ghost profile__compact-btn"
+                          disabled={deactivating}
+                          onClick={() => setDeactivateOpen(false)}
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          className="profile__danger-btn"
+                          disabled={deactivating || !deactivateReason}
+                          onClick={() => void handleConfirmDeactivate()}
+                        >
+                          {deactivating ? (
+                            <>
+                              <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                              Deactivating...
+                            </>
+                          ) : (
+                            "Deactivate account"
+                          )}
+                        </button>
+                      </div>
+                    </motion.div>
+                  )}
                 </motion.div>
               ) : null}
             </AnimatePresence>,

@@ -434,3 +434,42 @@ def send_magic_login_link_email(to_email: str, login_url: str) -> bool:
     </html>
     """
     return _send_email(to_email, subject, text_body, html_body)
+
+
+def send_account_deactivation_code(to_email: str, code: str) -> bool:
+    """Send a 6-digit verification code to confirm account deactivation."""
+    subject = f"{code} is your Encore deactivation code"
+    text_body = (
+        f"Hello,\n\n"
+        f"We received a request to deactivate your Encore account.\n\n"
+        f"Your 6-digit verification code is: {code}\n\n"
+        f"This code expires in 15 minutes. After deactivation, your account will be "
+        f"scheduled for permanent deletion in 7 days. Sign back in anytime before day 7 "
+        f"to reactivate your account.\n\n"
+        f"If you did not request this, you can safely ignore this email.\n\n"
+        f"The Encore Team"
+    )
+    html_body = f"""
+    <!DOCTYPE html>
+    <html>
+      <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #0c0d0e; color: #f4f4f5; padding: 24px;">
+        <div style="max-width: 480px; margin: 0 auto; background: #18191b; border: 1px solid #27272a; border-radius: 16px; padding: 32px;">
+          <h2 style="margin-top: 0; color: #ffffff;">Confirm account deactivation</h2>
+          <p style="color: #a1a1aa; font-size: 14px; line-height: 1.5;">
+            Enter the 6-digit verification code below to deactivate your Encore account:
+          </p>
+          <div style="background: #27272a; border-radius: 12px; padding: 16px; text-align: center; margin: 24px 0;">
+            <span style="font-size: 32px; font-weight: 700; letter-spacing: 6px; color: #ffffff;">{code}</span>
+          </div>
+          <p style="color: #a1a1aa; font-size: 13px; line-height: 1.5;">
+            After deactivation, your account is scheduled for permanent deletion in 7 days.
+            If you change your mind, simply sign back in before the 7th day to reactivate it.
+          </p>
+          <p style="color: #71717a; font-size: 12px; margin-top: 16px;">
+            This code expires in 15 minutes. If you didn't request this, you can safely ignore this email.
+          </p>
+        </div>
+      </body>
+    </html>
+    """
+    return _send_email(to_email, subject, text_body, html_body)

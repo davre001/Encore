@@ -23,7 +23,8 @@ from ..config import (
     GITHUB_REDIRECT_URI,
     SESSION_IDLE_TIMEOUT_SECONDS,
 )
-from ..db import get_db
+from .. import storage
+from ..db import SessionLocal, get_db
 from ..dependencies import SESSION_COOKIE_NAME, get_auth_claims, get_user_id
 from ..models.schemas import (
     AuthResponse,
@@ -53,6 +54,7 @@ from ..services.email import (
     EMAIL_DEBUG_LOG_CODES,
     generate_six_digit_code,
     resend_configured,
+    send_account_deactivation_code,
     send_email_login_code,
     send_magic_login_link_email,
     send_new_device_login_email,
@@ -106,11 +108,82 @@ def _notify_unrecognized_device(user: User, device: str, ip: str) -> None:
     ).start()
 
 
+_DEACTIVATION_GRACE_MS = 7 * 24 * 60 * 60 * 1000
+_DEACTIVATION_CODES: dict[str, tuple[str, float, str]] = {}
+_DEACTIVATION_VERIFIED: dict[str, float] = {}
+
+
+def _permanently_delete_user(db: Session, user: User) -> None:
+    user_id = user.id
+    email_lower = (user.email or "").strip().lower()
+    sessions.revoke_all_sessions(user_id)
+    try:
+        storage.delete_youtube_connection(user_id)
+    except Exception:
+        pass
+    db.query(ChatMessage).filter(ChatMessage.user_id == user_id).delete(synchronize_session=False)
+    db.query(MindMemory).filter(MindMemory.user_id == user_id).delete(synchronize_session=False)
+    db.query(PostAnalytics).filter(PostAnalytics.user_id == user_id).delete(synchronize_session=False)
+    db.query(PlaybookRule).filter(PlaybookRule.user_id == user_id).delete(synchronize_session=False)
+    db.query(Project).filter(Project.user_id == user_id).delete(synchronize_session=False)
+    if email_lower:
+        db.query(PasswordReset).filter(func.lower(PasswordReset.email) == email_lower).delete(
+            synchronize_session=False
+        )
+    db.delete(user)
+    db.commit()
+
+
+def _resolve_or_purge_user(db: Session, user: User | None) -> User | None:
+    if user is None:
+        return None
+    if user.deletion_scheduled_at is not None and int(time.time() * 1000) >= int(
+        user.deletion_scheduled_at
+    ):
+        _permanently_delete_user(db, user)
+        return None
+    return user
+
+
+def purge_expired_deactivated_accounts() -> int:
+    """Permanently remove accounts past their 7-day deactivation grace period."""
+    now_ms = int(time.time() * 1000)
+    removed = 0
+    with SessionLocal() as db:
+        expired = (
+            db.query(User)
+            .filter(
+                User.deletion_scheduled_at.isnot(None),
+                User.deletion_scheduled_at <= now_ms,
+            )
+            .all()
+        )
+        for user in expired:
+            try:
+                _permanently_delete_user(db, user)
+                removed += 1
+            except Exception:
+                db.rollback()
+    return removed
+
+
+def _reactivate_if_deactivated(db: Session, user: User) -> bool:
+    if user.deactivated_at is not None or user.deletion_scheduled_at is not None:
+        user.deactivated_at = None
+        user.deletion_scheduled_at = None
+        user.deactivation_reason = None
+        db.commit()
+        db.refresh(user)
+        return True
+    return False
+
+
 def _find_user_by_email(db: Session, email: str) -> User | None:
     normalized = email.strip().lower()
     if not normalized:
         return None
-    return db.query(User).filter(func.lower(User.email) == normalized).first()
+    user = db.query(User).filter(func.lower(User.email) == normalized).first()
+    return _resolve_or_purge_user(db, user)
 
 
 def _ensure_existing_user_onboarded(db: Session, user: User) -> None:
@@ -228,6 +301,7 @@ def signin(
             detail="Invalid email or password.",
         )
 
+    _reactivate_if_deactivated(db, user)
     _ensure_existing_user_onboarded(db, user)
     return _auth_response(user, request, response)
 
@@ -257,6 +331,11 @@ def google_auth(
             changed = True
         if not user.onboarded:
             user.onboarded = True
+            changed = True
+        if user.deactivated_at is not None or user.deletion_scheduled_at is not None:
+            user.deactivated_at = None
+            user.deletion_scheduled_at = None
+            user.deactivation_reason = None
             changed = True
         if changed:
             db.commit()
@@ -299,9 +378,14 @@ def get_session_status(
 ) -> dict:
     """Validate active session (also enforces inactivity timeout) and return profile."""
     user_id = str(claims["sub"])
-    user = db.query(User).filter(User.id == user_id).first()
+    user = _resolve_or_purge_user(db, db.query(User).filter(User.id == user_id).first())
     if not user:
         raise HTTPException(status_code=404, detail="User not found.")
+    if user.deactivated_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Account is deactivated. Sign in to reactivate.",
+        )
     return {
         "user": UserResponse(
             id=user.id,
@@ -415,33 +499,145 @@ def update_profile(
     )
 
 
+class _DeactivateRequestCodeBody(BaseModel):
+    reason: str = ""
+
+
+class _DeactivateVerifyCodeBody(BaseModel):
+    code: str
+
+
+class _DeactivateConfirmBody(BaseModel):
+    code: str | None = None
+    reason: str | None = None
+
+
+@router.post("/account/deactivate/request-code", response_model=MessageResponse)
+def request_deactivation_code(
+    body: _DeactivateRequestCodeBody,
+    user_id: str = Depends(get_user_id),
+    db: Session = Depends(get_db),
+) -> MessageResponse:
+    """Step 1: email a 6-digit OTP code to verify account deactivation."""
+    reason = body.reason.strip()
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    _DEACTIVATION_VERIFIED.pop(user.id, None)
+    code = generate_six_digit_code()
+    _DEACTIVATION_CODES[user.id] = (code, time.time() + 15 * 60, reason[:500])
+
+    sent = send_account_deactivation_code(user.email, code)
+    if not sent and not resend_configured() and not smtp_configured() and not EMAIL_DEBUG_LOG_CODES:
+        _DEACTIVATION_CODES.pop(user.id, None)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Email delivery is not configured on the server yet.",
+        )
+    return MessageResponse(message=f"Verification code sent to {user.email}.")
+
+
+@router.post("/account/deactivate/verify-code", response_model=MessageResponse)
+def verify_deactivation_code(
+    body: _DeactivateVerifyCodeBody,
+    user_id: str = Depends(get_user_id),
+) -> MessageResponse:
+    """Verify the 6-digit deactivation OTP before collecting the exit reason."""
+    code = body.code.strip()
+    entry = _DEACTIVATION_CODES.get(user_id)
+    if not entry:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or expired verification code.",
+        )
+    stored_code, expires_at, _stored_reason = entry
+    if time.time() > expires_at or not secrets.compare_digest(stored_code, code):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or expired verification code.",
+        )
+
+    _DEACTIVATION_CODES.pop(user_id, None)
+    _DEACTIVATION_VERIFIED[user_id] = time.time() + 15 * 60
+    return MessageResponse(message="Verification code confirmed.")
+
+
+@router.post("/account/deactivate/confirm", response_model=MessageResponse)
+def confirm_account_deactivation(
+    body: _DeactivateConfirmBody,
+    response: Response,
+    user_id: str = Depends(get_user_id),
+    db: Session = Depends(get_db),
+) -> MessageResponse:
+    """Step 2: after OTP verification, record reason and schedule deletion in 7 days."""
+    now_ts = time.time()
+    verified_expires = _DEACTIVATION_VERIFIED.get(user_id)
+    has_verified = verified_expires is not None and now_ts <= verified_expires
+    stored_reason = ""
+
+    if not has_verified:
+        code = (body.code or "").strip()
+        entry = _DEACTIVATION_CODES.get(user_id)
+        if not entry:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Verification expired. Please request a new code.",
+            )
+        stored_code, expires_at, stored_reason = entry
+        if now_ts > expires_at or not code or not secrets.compare_digest(stored_code, code):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Verification expired. Please request a new code.",
+            )
+
+    reason = (body.reason or stored_reason or "").strip()
+    if not reason:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please select a reason for deactivating your account.",
+        )
+
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    _DEACTIVATION_VERIFIED.pop(user_id, None)
+    _DEACTIVATION_CODES.pop(user_id, None)
+    now_ms = int(now_ts * 1000)
+    user.deactivated_at = now_ms
+    user.deletion_scheduled_at = now_ms + _DEACTIVATION_GRACE_MS
+    user.deactivation_reason = reason[:500]
+    db.commit()
+
+    sessions.revoke_all_sessions(user_id)
+    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    return MessageResponse(
+        message="Account deactivated. It will be permanently deleted in 7 days unless you sign back in."
+    )
+
+
 @router.delete("/account", response_model=MessageResponse)
 def deactivate_account(
     response: Response,
     user_id: str = Depends(get_user_id),
     db: Session = Depends(get_db),
 ) -> MessageResponse:
-    """Deactivate and remove the signed-in user account and its associated records."""
+    """Soft-deactivate the account for 7 days before permanent deletion."""
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found.")
 
-    sessions.revoke_all_sessions(user_id)
-    email_lower = user.email.strip().lower()
-
-    db.query(ChatMessage).filter(ChatMessage.user_id == user_id).delete(synchronize_session=False)
-    db.query(MindMemory).filter(MindMemory.user_id == user_id).delete(synchronize_session=False)
-    db.query(PostAnalytics).filter(PostAnalytics.user_id == user_id).delete(synchronize_session=False)
-    db.query(PlaybookRule).filter(PlaybookRule.user_id == user_id).delete(synchronize_session=False)
-    db.query(Project).filter(Project.user_id == user_id).delete(synchronize_session=False)
-    db.query(PasswordReset).filter(func.lower(PasswordReset.email) == email_lower).delete(
-        synchronize_session=False
-    )
-    db.delete(user)
+    now_ms = int(time.time() * 1000)
+    user.deactivated_at = now_ms
+    user.deletion_scheduled_at = now_ms + _DEACTIVATION_GRACE_MS
     db.commit()
 
+    sessions.revoke_all_sessions(user_id)
     response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
-    return MessageResponse(message="Account deactivated.")
+    return MessageResponse(
+        message="Account deactivated. It will be permanently deleted in 7 days unless you sign back in."
+    )
 
 
 @router.post("/forgot-password", response_model=MessageResponse)
@@ -837,6 +1033,11 @@ def github_oauth_callback(
         if not user.onboarded:
             user.onboarded = True
             changed = True
+        if user.deactivated_at is not None or user.deletion_scheduled_at is not None:
+            user.deactivated_at = None
+            user.deletion_scheduled_at = None
+            user.deactivation_reason = None
+            changed = True
         if changed:
             db.commit()
             db.refresh(user)
@@ -1030,10 +1231,11 @@ def passkey_login_verify(
     if not cred:
         raise HTTPException(status_code=401, detail="Passkey not recognized on this account.")
 
-    user = db.query(User).filter(User.id == cred["userId"]).first()
+    user = _resolve_or_purge_user(db, db.query(User).filter(User.id == cred["userId"]).first())
     if not user:
         raise HTTPException(status_code=404, detail="User account not found.")
 
+    _reactivate_if_deactivated(db, user)
     passkeys.touch_passkey(body.credentialId)
     return _auth_response(user, request, response)
 
@@ -1102,6 +1304,7 @@ def verify_email_code(
 
     user = _find_user_by_email(db, email)
     if user:
+        _reactivate_if_deactivated(db, user)
         _ensure_existing_user_onboarded(db, user)
     else:
         display_name = email.split("@")[0].replace(".", " ").replace("_", " ").title() or "Creator"
@@ -1186,6 +1389,7 @@ def verify_magic_link(
 
     user = _find_user_by_email(db, email)
     if user:
+        _reactivate_if_deactivated(db, user)
         _ensure_existing_user_onboarded(db, user)
     else:
         display_name = email.split("@")[0].replace(".", " ").replace("_", " ").title() or "Creator"
