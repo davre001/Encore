@@ -1,4 +1,5 @@
 import * as api from "@/api/client";
+import { createCanceledError, createHttpError, isCanceledAuthError } from "@/lib/authErrors";
 import type { AuthSession } from "@/types";
 
 const DEVICE_PASSKEY_PREFIX = "encore.passkey.device.";
@@ -91,7 +92,7 @@ export async function registerDevicePasskey(userId: string): Promise<boolean> {
 /** Sign in using a passkey registered on this device. */
 export async function signInWithPasskey(email?: string): Promise<AuthSession> {
   if (!supportsPasskeys()) {
-    throw new Error("Passkeys are not supported in this browser.");
+    throw createHttpError(501);
   }
   const opts = await api.getPasskeyLoginOptions(email);
   const publicKey: PublicKeyCredentialRequestOptions = {
@@ -105,11 +106,19 @@ export async function signInWithPasskey(email?: string): Promise<AuthSession> {
     })),
   };
 
-  const credential = (await navigator.credentials.get({
-    publicKey,
-  })) as PublicKeyCredential | null;
+  let credential: PublicKeyCredential | null;
+  try {
+    credential = (await navigator.credentials.get({
+      publicKey,
+    })) as PublicKeyCredential | null;
+  } catch (err) {
+    if (isCanceledAuthError(err)) {
+      throw createCanceledError();
+    }
+    throw err;
+  }
   if (!credential) {
-    throw new Error("Passkey sign-in was cancelled.");
+    throw createCanceledError();
   }
 
   const response = credential.response as AuthenticatorAssertionResponse;

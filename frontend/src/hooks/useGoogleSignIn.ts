@@ -4,7 +4,14 @@ import { useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import { syncGoogleUser } from "@/api/client";
+import { createCanceledError, createHttpError } from "@/lib/authErrors";
 import type { User } from "@/types";
+
+type GooglePromptNotification = {
+  isDismissedMoment?: () => boolean;
+  getDismissedReason?: () => string;
+  isSkippedMoment?: () => boolean;
+};
 
 declare global {
   interface Window {
@@ -15,13 +22,14 @@ declare global {
             client_id: string;
             callback: (response: { credential: string }) => void;
           }) => void;
-          prompt: (callback?: (notification: unknown) => void) => void;
+          prompt: (callback?: (notification: GooglePromptNotification) => void) => void;
         };
         oauth2: {
           initTokenClient: (config: {
             client_id: string;
             scope: string;
             callback: (response: { access_token?: string; error?: string }) => void;
+            error_callback?: (error: { type?: string }) => void;
           }) => {
             requestAccessToken: (overrideConfig?: { prompt?: string }) => void;
           };
@@ -53,7 +61,7 @@ function parseJwt(token: string): User {
  * Google sign-in, shared by `GoogleSignInButton` and the landing hero CTA so the
  * auth flow is not duplicated per call site.
  */
-export function useGoogleSignIn() {
+export function useGoogleSignIn(options?: { onError?: (err: unknown) => void }) {
   const router = useRouter();
   const { signIn } = useAuth();
   const clientId = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID;
@@ -71,26 +79,27 @@ export function useGoogleSignIn() {
   }, [clientId]);
 
   async function finish(user: User) {
+    if (!user.email || user.id === "local") {
+      options?.onError?.(createHttpError(422));
+      return;
+    }
     try {
-      if (user.email && user.id !== "local") {
-        const synced = await syncGoogleUser({
-          email: user.email,
-          name: user.name,
-          picture: user.picture,
-          sub: user.id,
-        });
-        signIn(synced);
-        router.push(synced.user.onboarded ? "/home" : "/onboarding");
-        return;
-      }
+      const synced = await syncGoogleUser({
+        email: user.email,
+        name: user.name,
+        picture: user.picture,
+        sub: user.id,
+      });
+      signIn(synced);
+      router.push(synced.user.onboarded ? "/home" : "/onboarding");
     } catch (e) {
-      console.warn("Backend auth sync skipped, continuing with client session", e);
+      options?.onError?.(e);
     }
   }
 
   function signInWithGoogle() {
     if (!clientId) {
-      console.error("Google sign-in is not configured.");
+      options?.onError?.(createHttpError(503));
       return;
     }
 
@@ -99,29 +108,48 @@ export function useGoogleSignIn() {
       const client = window.google.accounts.oauth2.initTokenClient({
         client_id: clientId,
         scope: "openid email profile",
+        error_callback: (err) => {
+          if (err?.type === "popup_closed") {
+            options?.onError?.(createCanceledError());
+          } else {
+            options?.onError?.(createHttpError(503));
+          }
+        },
         callback: async (tokenRes) => {
+          if (
+            tokenRes.error === "access_denied" ||
+            tokenRes.error === "user_cancel" ||
+            tokenRes.error === "interaction_required"
+          ) {
+            options?.onError?.(createCanceledError());
+            return;
+          }
           if (tokenRes.error || !tokenRes.access_token) {
-            console.error("Google sign in error", tokenRes);
+            options?.onError?.(createHttpError(401));
             return;
           }
           try {
             const userRes = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
               headers: { Authorization: `Bearer ${tokenRes.access_token}` },
             });
+            if (!userRes.ok) {
+              options?.onError?.(createHttpError(userRes.status));
+              return;
+            }
             const info = (await userRes.json()) as {
               sub: string;
               name?: string;
               email?: string;
               picture?: string;
             };
-            finish({
+            await finish({
               id: info.sub,
               name: info.name ?? "Creator",
               email: info.email ?? "",
               picture: info.picture,
             });
           } catch (err) {
-            console.error("Failed to fetch Google profile", err);
+            options?.onError?.(err);
           }
         },
       });
@@ -135,11 +163,19 @@ export function useGoogleSignIn() {
         client_id: clientId,
         callback: (response) => finish(parseJwt(response.credential)),
       });
-      window.google.accounts.id.prompt();
+      window.google.accounts.id.prompt((notification) => {
+        if (
+          (notification?.isDismissedMoment?.() &&
+            notification.getDismissedReason?.() !== "credential_returned") ||
+          notification?.isSkippedMoment?.()
+        ) {
+          options?.onError?.(createCanceledError());
+        }
+      });
       return;
     }
 
-    console.error("Google sign-in is not ready yet.");
+    options?.onError?.(createHttpError(503));
   }
 
   return { signInWithGoogle };

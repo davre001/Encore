@@ -55,7 +55,7 @@ from ..services.security import create_access_token, validate_password_strength
 router = APIRouter()
 
 # Ephemeral GitHub OAuth CSRF states and one-time login handoff codes (5 min TTL)
-_GITHUB_STATES: dict[str, float] = {}
+_GITHUB_STATES: dict[str, tuple[float, str]] = {}
 _GITHUB_HANDOFFS: dict[str, tuple[float, dict]] = {}
 
 
@@ -639,7 +639,7 @@ def github_oauth_status() -> dict:
 
 
 @router.get("/github/start")
-def github_oauth_start() -> dict:
+def github_oauth_start(mode: str = "signin") -> dict:
     if not (GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -647,9 +647,10 @@ def github_oauth_start() -> dict:
         )
     state = secrets.token_urlsafe(24)
     now = time.time()
-    for k in [k for k, exp in _GITHUB_STATES.items() if exp < now]:
+    for k in [k for k, (exp, _) in _GITHUB_STATES.items() if exp < now]:
         _GITHUB_STATES.pop(k, None)
-    _GITHUB_STATES[state] = now + 300
+    return_path = "/signup" if mode == "signup" else "/signin"
+    _GITHUB_STATES[state] = (now + 300, return_path)
 
     params = urlencode(
         {
@@ -670,13 +671,17 @@ def github_oauth_callback(
     error: str | None = None,
     db: Session = Depends(get_db),
 ) -> RedirectResponse:
-    frontend_signin = f"{FRONTEND_ORIGIN.rstrip('/')}/signin"
-    if error or not code or not state:
-        return RedirectResponse(f"{frontend_signin}?github_error=cancelled")
-
-    exp = _GITHUB_STATES.pop(state, None)
+    state_entry = _GITHUB_STATES.pop(state, None) if state else None
+    exp, return_path = state_entry if state_entry else (None, "/signin")
+    frontend_auth = f"{FRONTEND_ORIGIN.rstrip('/')}{return_path}"
+    if error == "access_denied":
+        return RedirectResponse(f"{frontend_auth}?github_error=cancelled")
+    if error:
+        return RedirectResponse(f"{frontend_auth}?github_error=oauth_error")
+    if not code or not state:
+        return RedirectResponse(f"{frontend_auth}?github_error=cancelled")
     if not exp or exp < time.time():
-        return RedirectResponse(f"{frontend_signin}?github_error=expired")
+        return RedirectResponse(f"{frontend_auth}?github_error=expired")
 
     try:
         with httpx.Client(timeout=15) as client:
@@ -693,7 +698,7 @@ def github_oauth_callback(
             token_data = token_resp.json()
             gh_token = token_data.get("access_token")
             if not gh_token:
-                return RedirectResponse(f"{frontend_signin}?github_error=token_failed")
+                return RedirectResponse(f"{frontend_auth}?github_error=token_failed")
 
             gh_headers = {
                 "Authorization": f"Bearer {gh_token}",
@@ -713,12 +718,12 @@ def github_oauth_callback(
                     if primary and primary.get("email"):
                         email = str(primary["email"]).strip().lower()
             if not email:
-                return RedirectResponse(f"{frontend_signin}?github_error=no_email")
+                return RedirectResponse(f"{frontend_auth}?github_error=no_email")
 
             name = (profile.get("name") or profile.get("login") or email.split("@")[0]).strip()
             avatar = profile.get("avatar_url")
     except Exception:
-        return RedirectResponse(f"{frontend_signin}?github_error=network")
+        return RedirectResponse(f"{frontend_auth}?github_error=network")
 
     user = db.query(User).filter(User.email == email).first()
     if user:
@@ -742,7 +747,7 @@ def github_oauth_callback(
     auth_res = _auth_response(user, request)
     handoff = secrets.token_urlsafe(24)
     _GITHUB_HANDOFFS[handoff] = (time.time() + 180, auth_res.model_dump(by_alias=True))
-    return RedirectResponse(f"{frontend_signin}?github_code={handoff}")
+    return RedirectResponse(f"{frontend_auth}?github_code={handoff}")
 
 
 class _GitHubExchangeBody(BaseModel):

@@ -405,8 +405,8 @@ export async function checkSession(): Promise<{
   return handleResponse(res);
 }
 
-export async function startGitHubAuth(): Promise<{ authUrl: string }> {
-  const res = await fetch(`${API}/auth/github/start`, {
+export async function startGitHubAuth(mode: "signin" | "signup" = "signin"): Promise<{ authUrl: string }> {
+  const res = await fetch(`${API}/auth/github/start?mode=${encodeURIComponent(mode)}`, {
     credentials: "include",
   });
   return handleResponse<{ authUrl: string }>(res);

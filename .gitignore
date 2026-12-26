@@ -23,3 +23,6 @@ data/*
 # Dev-server logs and local UI-review screenshots (not part of the app source)
 *.log
 /ui-review/
+
+.vercel
+.env*

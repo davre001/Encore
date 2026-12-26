@@ -13,28 +13,28 @@ import {
 } from "@/api/client";
 import { useAuth } from "@/context/AuthContext";
 import { useGoogleSignIn } from "@/hooks/useGoogleSignIn";
+import {
+  formatAuthError,
+  formatHttpStatusError,
+  USER_CANCELED_MESSAGE,
+} from "@/lib/authErrors";
 import { signInWithPasskey, supportsPasskeys } from "@/lib/passkey";
 
 export interface AuthSectionOneProps {
   mode?: "signin" | "signup";
 }
 
-function extractErrorMessage(err: unknown, fallback: string) {
-  const msg = err instanceof Error ? err.message : fallback;
-  const match = msg.match(/"detail":"([^"]+)"/);
-  if (match?.[1]) return match[1];
-  return msg;
-}
-
 export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps) {
   const router = useRouter();
   const { signIn } = useAuth();
-  const { signInWithGoogle } = useGoogleSignIn();
+  const [error, setError] = useState<string | null>(null);
+  const { signInWithGoogle } = useGoogleSignIn({
+    onError: (err) => setError(formatAuthError(err)),
+  });
 
   const [mounted, setMounted] = useState(false);
   const [passkeySupported, setPasskeySupported] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [email, setEmail] = useState("");
 
   const [otpModalOpen, setOtpModalOpen] = useState(false);
@@ -51,10 +51,23 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
     if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
     if (params.get("reason") === "inactive") {
-      setError("Your session expired after a period of inactivity. Please sign in again.");
+      setError(formatHttpStatusError(401));
     }
-    if (params.get("github_error")) {
-      setError("GitHub sign-in could not be completed. Please try again.");
+    const ghError = params.get("github_error");
+    if (ghError) {
+      if (ghError === "cancelled" || ghError === "access_denied") {
+        setError(USER_CANCELED_MESSAGE);
+      } else if (ghError === "expired") {
+        setError(formatHttpStatusError(401));
+      } else if (ghError === "token_failed" || ghError === "oauth_error") {
+        setError(formatHttpStatusError(502));
+      } else if (ghError === "no_email") {
+        setError(formatHttpStatusError(422));
+      } else if (ghError === "network") {
+        setError(formatHttpStatusError(503));
+      } else {
+        setError(formatHttpStatusError(500));
+      }
     }
 
     const ghCode = params.get("github_code");
@@ -66,7 +79,7 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
           router.replace(session.user.onboarded ? "/home" : "/onboarding");
         })
         .catch((err: unknown) => {
-          setError(extractErrorMessage(err, "GitHub sign-in failed."));
+          setError(formatAuthError(err));
         })
         .finally(() => {
           setLoading(false);
@@ -87,14 +100,19 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [otpModalOpen]);
 
+  const handleGoogleSignIn = () => {
+    setError(null);
+    signInWithGoogle();
+  };
+
   const handleGitHubSignIn = async () => {
     setError(null);
     setLoading(true);
     try {
-      const { authUrl } = await startGitHubAuth();
+      const { authUrl } = await startGitHubAuth(mode);
       window.location.href = authUrl;
     } catch (err: unknown) {
-      setError(extractErrorMessage(err, "GitHub sign-in is not configured yet."));
+      setError(formatAuthError(err));
       setLoading(false);
     }
   };
@@ -107,7 +125,7 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
       signIn(session, true);
       router.push(session.user.onboarded ? "/home" : "/onboarding");
     } catch (err: unknown) {
-      setError(extractErrorMessage(err, "Passkey sign-in failed."));
+      setError(formatAuthError(err));
     } finally {
       setLoading(false);
     }
@@ -121,7 +139,7 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
 
     const normalizedEmail = email.trim().toLowerCase();
     if (!normalizedEmail || !normalizedEmail.includes("@")) {
-      setError("Please enter a valid email address.");
+      setError(formatHttpStatusError(400));
       return;
     }
 
@@ -139,7 +157,7 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
         setResentNotice("A fresh verification code has been sent.");
       }
     } catch (err: unknown) {
-      const message = extractErrorMessage(err, "Could not send verification code.");
+      const message = formatAuthError(err);
       if (isResend) {
         setOtpError(message);
       } else {
@@ -159,7 +177,7 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
     const normalizedEmail = email.trim().toLowerCase();
     const trimmedCode = otpCode.trim();
     if (!/^\d{6}$/.test(trimmedCode)) {
-      setOtpError("Please enter the 6-digit verification code sent to your email.");
+      setOtpError(formatHttpStatusError(400));
       return;
     }
 
@@ -169,7 +187,7 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
       signIn(session, true);
       router.push(session.user.onboarded ? "/home" : "/onboarding");
     } catch (err: unknown) {
-      setOtpError(extractErrorMessage(err, "Invalid or expired verification code."));
+      setOtpError(formatAuthError(err));
     } finally {
       setVerifyingOtp(false);
     }
@@ -221,7 +239,7 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
               <SocialButton
                 icon={<GoogleIcon />}
                 label="Continue with Google"
-                onClick={signInWithGoogle}
+                onClick={handleGoogleSignIn}
                 disabled={loading}
               />
               <SocialButton
@@ -232,7 +250,7 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
               />
             </div>
 
-            {passkeySupported ? (
+            {mode === "signin" && passkeySupported ? (
               <button
                 type="button"
                 disabled={loading}
@@ -276,15 +294,17 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
                 )}
               </button>
 
-              {mode === "signin" ? (
-                <Link
-                  href="/signup"
-                  className="flex h-12 w-full items-center justify-center rounded-[10px] border border-white/20 bg-white/5 text-base font-medium text-white transition-colors hover:bg-white/10"
-                >
-                  Sign up
-                </Link>
-              ) : null}
             </form>
+
+            <p className="mt-7 text-center text-sm text-white/60">
+              {mode === "signup" ? "Existing user? " : "New to Encore? "}
+              <Link
+                href={mode === "signup" ? "/signin" : "/signup"}
+                className="font-medium text-white underline underline-offset-4 transition-colors hover:text-white/80"
+              >
+                {mode === "signup" ? "Sign in" : "Sign up"}
+              </Link>
+            </p>
           </div>
         </div>
 
