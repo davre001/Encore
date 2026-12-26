@@ -4,15 +4,21 @@
   overflow: auto;
   margin: auto;
   padding: 2rem;
-  border: 1px solid #ffffff1f;
+  border: 1px solid rgba(255, 255, 255, 0.22);
   border-radius: 1.25rem;
-  background: #202023;
-  color: #f5f5f5;
-  box-shadow: 0 24px 90px #0009;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.12) 0%, rgba(16, 16, 22, 0.32) 100%);
+  backdrop-filter: blur(26px) saturate(165%);
+  -webkit-backdrop-filter: blur(26px) saturate(165%);
+  color: #ffffff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 24px 60px -18px rgba(0, 0, 0, 0.65);
   font-family: var(--font-inter), sans-serif;
 }
 
-.dialog::backdrop { background: #070709b8; backdrop-filter: blur(6px); }
+.dialog::backdrop {
+  background: rgba(0, 0, 0, 0.48);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
 .close {
   position: absolute;
   top: 0.9rem;
@@ -35,22 +41,58 @@
   width: 2.75rem;
   height: 2.75rem;
   margin-bottom: 1.25rem;
+  border: 1px solid rgba(255, 255, 255, 0.18);
   border-radius: 0.875rem;
-  background: #ffffff0c;
-  color: #e0e0e7;
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
 }
 .icon svg { width: 1.25rem; height: 1.25rem; }
-.eyebrow { margin: 0 0 0.5rem; color: #adadb5; font-size: 0.7rem; letter-spacing: 0.09em; text-transform: uppercase; }
+.eyebrow { margin: 0 0 0.5rem; color: rgba(244, 244, 245, 0.68); font-size: 0.7rem; letter-spacing: 0.09em; text-transform: uppercase; }
 .dialog h2 { margin: 0; font-size: 1.4rem; font-weight: 600; line-height: 1.25; letter-spacing: -0.035em; }
-.description { margin: 0.75rem 0 0; color: #adadb5; font-size: 0.875rem; line-height: 1.65; }
-.project { margin: 1rem 0 0; padding: 0.875rem 1rem; border: 1px solid #ffffff0e; border-radius: 0.75rem; background: #ffffff05; font-size: 0.875rem; overflow-wrap: anywhere; }
+.description { margin: 0.75rem 0 0; color: rgba(244, 244, 245, 0.86); font-size: 0.875rem; line-height: 1.65; }
+.project { margin: 1rem 0 0; padding: 0.875rem 1rem; border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 0.75rem; background: rgba(255, 255, 255, 0.06); font-size: 0.875rem; overflow-wrap: anywhere; }
 .error { margin: 1rem 0 0; color: #fda4af; font-size: 0.8125rem; line-height: 1.5; }
 .actions { display: grid; gap: 0.625rem; margin-top: 1.75rem; }
-.actions button { display: flex; align-items: center; justify-content: center; gap: 0.5rem; min-height: 2.75rem; padding: 0.75rem 1rem; border: 1px solid transparent; border-radius: 0.75rem; font-size: 0.8125rem; font-weight: 600; cursor: pointer; }
-.primary { background: #f5f5f5; color: #18181b; }
-.primary:hover { background: #dedee3; }
+.actions button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 2.75rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid transparent;
+  border-radius: 0.75rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  cursor: pointer;
+  backdrop-filter: blur(26px) saturate(165%);
+  -webkit-backdrop-filter: blur(26px) saturate(165%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3);
+  transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+}
+.actions .primary {
+  background: #ffffff;
+  border-color: #ffffff;
+  color: #000000;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
+}
+.actions .primary:hover {
+  background: #e4e4e7;
+  border-color: #e4e4e7;
+  color: #000000;
+}
 .primary svg { width: 0.9rem; height: 0.9rem; }
-.actions .secondary { background: transparent; color: #c6c6cd; border-color: #ffffff1a; }
-.actions .secondary:hover { background: #ffffff07; color: #fff; }
+.actions .secondary {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, rgba(16, 16, 22, 0.24) 100%);
+  border-color: rgba(255, 255, 255, 0.2);
+  color: #ffffff;
+}
+.actions .secondary:hover {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(16, 16, 22, 0.3) 100%);
+  border-color: rgba(255, 255, 255, 0.28);
+  color: #ffffff;
+}
 .dialog button:disabled { opacity: 0.45; cursor: wait; }
-.dialog button:focus-visible { outline: 2px solid #a5b4fc; outline-offset: 3px; }
+.dialog button:focus-visible { outline: 2px solid #ffffff; outline-offset: 2px; }

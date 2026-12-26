@@ -47,6 +47,16 @@ _ANALYTICS_REFRESHING: set[str] = set()
 
 def _user_review_window(user_id: Optional[str]) -> tuple[int, int]:
     """Return (hours, ms) for this user's selected performance review window (24, 48, or 72h)."""
+    if user_id:
+        try:
+            with SessionLocal() as db:
+                from ..models.user import User
+                user = db.query(User).filter(User.id == user_id).first()
+                if user and user.review_window_hours in (24, 48, 72):
+                    hours = int(user.review_window_hours)
+                    return hours, hours * 3_600_000
+        except Exception:
+            pass
     try:
         hours = int(storage.get_ai_settings(user_id).get("reviewWindowHours", 24))
         if hours in (24, 48, 72):

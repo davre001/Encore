@@ -2,7 +2,7 @@
 
 import time
 import uuid
-from sqlalchemy import Column, String, BigInteger, Boolean, Float, Text
+from sqlalchemy import Column, String, Integer, BigInteger, Boolean, Float, Text
 from ..db import Base
 from ..services.security import hash_password, verify_password
 
@@ -26,6 +26,8 @@ class User(Base):
     deactivated_at = Column(BigInteger, nullable=True)
     deletion_scheduled_at = Column(BigInteger, nullable=True)
     deactivation_reason = Column(Text, nullable=True)
+    review_window_hours = Column(Integer, nullable=True)
+    last_review_email_at = Column(BigInteger, nullable=True)
 
     def check_password(self, password: str) -> bool:
         """Check plain password against stored hash."""
@@ -145,6 +147,7 @@ class PostAnalytics(Base):
     day = Column(String, nullable=False, default="Today")
     post_url = Column(String, nullable=True)
     note = Column(Text, nullable=True)
+    review_email_sent_at = Column(BigInteger, nullable=True)
     created_at = Column(BigInteger, nullable=False, default=lambda: int(time.time() * 1000))
 
     @classmethod

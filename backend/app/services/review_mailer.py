@@ -7,8 +7,9 @@ Checks uploaded Shorts that have passed each user's selected review window
   - flop: watches the video + reviews analytics, then emails what went wrong
           and practical solutions (and saves any AI-side lessons)
 
-Each post is emailed at most once (tracked in DATA_DIR/review_emails_sent.json).
-Posts older than 7 days are skipped so restarting the server never spams old uploads.
+Deduplication, per-user cooldown throttling, and each user's review window are
+persisted in PostgreSQL (with local JSON kept in sync as a secondary mirror), so
+restarts or ephemeral containers never spam users with duplicate or early emails.
 """
 
 from __future__ import annotations
@@ -21,10 +22,12 @@ import threading
 import time
 from typing import Optional
 
+from sqlalchemy import or_
+
 from .. import storage
 from ..config import DATA_DIR
 from ..db import SessionLocal
-from ..models.user import PostAnalytics, Project, User
+from ..models.user import PostAnalytics, User
 from . import analytics as analytics_service, email as email_service, gemini, playbook, youtube
 
 logger = logging.getLogger("encore.review_mailer")
@@ -32,8 +35,9 @@ logger = logging.getLogger("encore.review_mailer")
 _SENT_PATH = os.path.join(DATA_DIR, "review_emails_sent.json")
 _LOCK = threading.RLock()
 _STARTED = False
+_MIN_REVIEW_WINDOW_HOURS = 24
 _MAX_EMAIL_AGE_MS = 7 * 24 * 60 * 60 * 1000  # Don't spam videos older than 7 days
-_POLL_INTERVAL_S = 10 * 60  # Check every 10 minutes
+_POLL_INTERVAL_S = 60 * 60  # Check once per hour
 
 
 def _load_sent() -> dict[str, int]:
@@ -56,14 +60,16 @@ def _save_sent(sent: dict[str, int]) -> None:
         pass
 
 
-def _review_window_hours(user_id: Optional[str]) -> int:
+def _review_window_hours(user_id: Optional[str], db_user: Optional[User] = None) -> int:
+    if db_user is not None and db_user.review_window_hours in (24, 48, 72):
+        return max(_MIN_REVIEW_WINDOW_HOURS, int(db_user.review_window_hours))
     try:
         hours = int(storage.get_ai_settings(user_id).get("reviewWindowHours", 24))
         if hours in (24, 48, 72):
-            return hours
+            return max(_MIN_REVIEW_WINDOW_HOURS, hours)
     except Exception:
         pass
-    return 24
+    return _MIN_REVIEW_WINDOW_HOURS
 
 
 def _resolve_video_path(video_id: Optional[str], clip_id: Optional[str], post_id: Optional[str]) -> Optional[str]:
@@ -87,9 +93,61 @@ def _resolve_video_path(video_id: Optional[str], clip_id: Optional[str], post_id
     return None
 
 
+def backfill_sent_state_to_db() -> tuple[int, int]:
+    """One-way idempotent backfill from legacy local JSON files into Postgres."""
+    backfilled_posts = 0
+    backfilled_users = 0
+    now_ms = int(time.time() * 1000)
+
+    try:
+        sent_map = _load_sent()
+        with SessionLocal() as db:
+            # Backfill User.review_window_hours from local ai_settings.json
+            users = db.query(User).filter(User.review_window_hours.is_(None)).all()
+            for u in users:
+                try:
+                    raw = storage.get_ai_settings(u.id).get("reviewWindowHours")
+                    hours = int(raw) if raw is not None else None
+                except Exception:
+                    hours = None
+                if hours in (24, 48, 72):
+                    u.review_window_hours = hours
+                    backfilled_users += 1
+
+            # Backfill PostAnalytics.review_email_sent_at from review_emails_sent.json
+            for key, ts in sent_map.items():
+                if ":" not in key:
+                    continue
+                uid, pid = key.split(":", 1)
+                if not uid or not pid:
+                    continue
+                stamp = int(ts) if isinstance(ts, (int, float)) and ts > 0 else now_ms
+                res = (
+                    db.query(PostAnalytics)
+                    .filter(
+                        PostAnalytics.user_id == uid,
+                        PostAnalytics.post_id == pid,
+                        PostAnalytics.review_email_sent_at.is_(None),
+                    )
+                    .update(
+                        {PostAnalytics.review_email_sent_at: stamp},
+                        synchronize_session=False,
+                    )
+                )
+                if res:
+                    backfilled_posts += int(res)
+
+            if backfilled_users or backfilled_posts:
+                db.commit()
+    except Exception as exc:
+        logger.warning("Backfill of review mailer state to DB failed: %s", exc)
+
+    return backfilled_users, backfilled_posts
+
+
 def check_and_send_due_reviews(target_user_id: Optional[str] = None) -> int:
     """Check all eligible posts that have passed their user's review window and
-    send one performance review email per matured post.
+    send at most one performance review email per user per window (>= 24h).
     """
     sent_count = 0
     now_ms = int(time.time() * 1000)
@@ -109,19 +167,37 @@ def check_and_send_due_reviews(target_user_id: Optional[str] = None) -> int:
 
             for user_id, user_rows in by_user.items():
                 user = db.query(User).filter(User.id == user_id).first()
-                if not user or not user.email:
+                if not user or not user.email or user.deactivated_at is not None:
                     continue
 
-                window_hours = _review_window_hours(user_id)
-                window_ms = window_hours * 3_600_000
+                window_hours = _review_window_hours(user_id, user)
+                window_ms = max(_MIN_REVIEW_WINDOW_HOURS, window_hours) * 3_600_000
+                cooldown_cutoff_ms = now_ms - window_ms
+
+                # Per-user cooldown guard: never send more than one update per window (>= 24h)
+                if user.last_review_email_at is not None and int(user.last_review_email_at) > cooldown_cutoff_ms:
+                    continue
 
                 with _LOCK:
                     sent_map = _load_sent()
 
-                candidates = [
-                    r for r in user_rows
-                    if f"{user_id}:{r.post_id}" not in sent_map
-                ]
+                already_sent_pids = {
+                    r.post_id
+                    for r in user_rows
+                    if r.post_id and r.review_email_sent_at is not None
+                }
+
+                seen_pids: set[str] = set()
+                candidates: list[PostAnalytics] = []
+                for r in user_rows:
+                    pid = r.post_id
+                    if not pid or pid in seen_pids:
+                        continue
+                    seen_pids.add(pid)
+                    if pid in already_sent_pids or f"{user_id}:{pid}" in sent_map:
+                        continue
+                    candidates.append(r)
+
                 if not candidates:
                     continue
 
@@ -133,22 +209,78 @@ def check_and_send_due_reviews(target_user_id: Optional[str] = None) -> int:
                 median_views = int(statistics.median(all_views)) if all_views else 0
 
                 for row in candidates:
-                    key = f"{user_id}:{row.post_id}"
-                    yt = live_yt.get(row.post_id) if row.post_id else None
+                    pid = row.post_id
+                    if not pid:
+                        continue
+                    key = f"{user_id}:{pid}"
+                    yt = live_yt.get(pid)
                     published_at = (yt.get("publishedAt") if yt else None) or row.created_at
                     if not published_at:
                         continue
                     age_ms = now_ms - int(published_at)
-                    # Too early — wait until user's selected window (24h / 48h / 72h)
-                    if age_ms < window_ms:
+
+                    # Hard floor: never email before 24h or before user's chosen window (24h/48h/72h)
+                    if age_ms < window_ms or age_ms < _MIN_REVIEW_WINDOW_HOURS * 3_600_000:
                         continue
-                    # Older than 7 days — mark skipped so we don't spam historical posts
+
+                    # Older than 7 days: permanently mark skipped in DB + JSON
                     if age_ms > _MAX_EMAIL_AGE_MS:
+                        db.query(PostAnalytics).filter(
+                            PostAnalytics.user_id == user_id,
+                            PostAnalytics.post_id == pid,
+                            PostAnalytics.review_email_sent_at.is_(None),
+                        ).update(
+                            {PostAnalytics.review_email_sent_at: now_ms},
+                            synchronize_session=False,
+                        )
+                        db.commit()
                         with _LOCK:
                             sent_map = _load_sent()
                             sent_map[key] = now_ms
                             _save_sent(sent_map)
                         continue
+
+                    # Atomic DB claim BEFORE sending so restarts/multiple instances cannot duplicate
+                    prev_last_email_at = user.last_review_email_at
+                    user_claim = (
+                        db.query(User)
+                        .filter(
+                            User.id == user_id,
+                            or_(
+                                User.last_review_email_at.is_(None),
+                                User.last_review_email_at <= cooldown_cutoff_ms,
+                            ),
+                        )
+                        .update(
+                            {User.last_review_email_at: now_ms},
+                            synchronize_session=False,
+                        )
+                    )
+                    if user_claim == 0:
+                        db.rollback()
+                        break
+
+                    post_claim = (
+                        db.query(PostAnalytics)
+                        .filter(
+                            PostAnalytics.user_id == user_id,
+                            PostAnalytics.post_id == pid,
+                            PostAnalytics.review_email_sent_at.is_(None),
+                        )
+                        .update(
+                            {PostAnalytics.review_email_sent_at: now_ms},
+                            synchronize_session=False,
+                        )
+                    )
+                    if post_claim == 0:
+                        db.query(User).filter(User.id == user_id).update(
+                            {User.last_review_email_at: prev_last_email_at},
+                            synchronize_session=False,
+                        )
+                        db.commit()
+                        continue
+
+                    db.commit()
 
                     views = int(yt["views"]) if yt else int(row.views or 0)
                     likes = int(yt["likes"]) if yt else 0
@@ -166,7 +298,7 @@ def check_and_send_due_reviews(target_user_id: Optional[str] = None) -> int:
                     reasons: list[str] = []
                     suggestions: list[str] = []
                     if verdict in {"flop", "mid"}:
-                        src_path = _resolve_video_path(row.video_id, row.clip_id, row.post_id)
+                        src_path = _resolve_video_path(row.video_id, row.clip_id, pid)
                         transcript = storage.get_transcript(row.video_id) if row.video_id else None
                         review = gemini.diagnose_flop(
                             src_path=src_path,
@@ -203,13 +335,29 @@ def check_and_send_due_reviews(target_user_id: Optional[str] = None) -> int:
                             sent_map[key] = now_ms
                             _save_sent(sent_map)
                         sent_count += 1
+                        # At most one post update email per user per window (>= 24h)
+                        break
+
+                    # Revert claim so delivery can be retried on a later cycle
+                    db.query(PostAnalytics).filter(
+                        PostAnalytics.user_id == user_id,
+                        PostAnalytics.post_id == pid,
+                    ).update(
+                        {PostAnalytics.review_email_sent_at: None},
+                        synchronize_session=False,
+                    )
+                    db.query(User).filter(User.id == user_id).update(
+                        {User.last_review_email_at: prev_last_email_at},
+                        synchronize_session=False,
+                    )
+                    db.commit()
     except Exception as exc:
         logger.warning("Performance review mailer cycle failed: %s", exc)
 
     return sent_count
 
 
-def start_background_mailer() -> None:
+def start_background_mailer(stop_event: Optional[threading.Event] = None) -> None:
     """Start the daemon thread that periodically sends due performance review emails."""
     global _STARTED
     with _LOCK:
@@ -217,12 +365,21 @@ def start_background_mailer() -> None:
             return
         _STARTED = True
 
+    def _wait(seconds: float) -> bool:
+        if stop_event is not None:
+            return stop_event.wait(seconds)
+        time.sleep(seconds)
+        return False
+
     def _loop() -> None:
+        backfill_sent_state_to_db()
         # Wait 45s after boot so startup stays fast
-        time.sleep(45)
+        if _wait(45):
+            return
         while True:
             check_and_send_due_reviews()
-            time.sleep(_POLL_INTERVAL_S)
+            if _wait(_POLL_INTERVAL_S):
+                return
 
     thread = threading.Thread(target=_loop, name="encore-review-mailer", daemon=True)
     thread.start()

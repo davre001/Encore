@@ -58,7 +58,7 @@ async def lifespan(_app: FastAPI):
                 pass
 
     threading.Thread(target=_purge_loop, daemon=True).start()
-    review_mailer.start_background_mailer()
+    review_mailer.start_background_mailer(stop_event)
     yield
     stop_event.set()
 

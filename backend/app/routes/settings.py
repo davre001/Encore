@@ -25,15 +25,30 @@ def _safe_review_hours(value: object) -> int:
     return 24
 
 
+def _load_db_review_hours(user_id: Optional[str]) -> Optional[int]:
+    if not user_id:
+        return None
+    try:
+        with SessionLocal() as db:
+            user = db.query(User).filter(User.id == user_id).first()
+            if user and user.review_window_hours in (24, 48, 72):
+                return int(user.review_window_hours)
+    except Exception:
+        pass
+    return None
+
+
 @router.get("/ai", response_model=AiSettings)
 async def get_ai_settings(
     user_id: Optional[str] = Depends(get_user_id),
 ) -> AiSettings:
     record = storage.get_ai_settings(user_id)
+    db_hours = _load_db_review_hours(user_id)
+    review_hours = db_hours if db_hours is not None else _safe_review_hours(record.get("reviewWindowHours", 24))
     return AiSettings(
         user_id=user_id,
         ai_permission_mode=record.get("aiPermissionMode", "ask"),
-        review_window_hours=_safe_review_hours(record.get("reviewWindowHours", 24)),
+        review_window_hours=review_hours,
         updated_at=record.get("updatedAt", storage.now_ms()),
     )
 
@@ -44,19 +59,31 @@ async def update_ai_settings(
     user_id: Optional[str] = Depends(get_user_id),
 ) -> AiSettings:
     existing = storage.get_ai_settings(user_id)
+    db_hours = _load_db_review_hours(user_id)
+    fallback_hours = db_hours if db_hours is not None else existing.get("reviewWindowHours", 24)
+    review_hours = _safe_review_hours(
+        body.review_window_hours
+        if body.review_window_hours is not None
+        else fallback_hours
+    )
     patch: dict = {
         "aiPermissionMode": body.ai_permission_mode or existing.get("aiPermissionMode", "ask"),
-        "reviewWindowHours": _safe_review_hours(
-            body.review_window_hours
-            if body.review_window_hours is not None
-            else existing.get("reviewWindowHours", 24)
-        ),
+        "reviewWindowHours": review_hours,
     }
     record = storage.save_ai_settings(user_id, patch)
+    if user_id:
+        try:
+            with SessionLocal() as db:
+                user = db.query(User).filter(User.id == user_id).first()
+                if user:
+                    user.review_window_hours = review_hours
+                    db.commit()
+        except Exception:
+            pass
     return AiSettings(
         user_id=user_id,
         ai_permission_mode=record.get("aiPermissionMode", "ask"),
-        review_window_hours=_safe_review_hours(record.get("reviewWindowHours", 24)),
+        review_window_hours=review_hours,
         updated_at=record.get("updatedAt", storage.now_ms()),
     )
 
