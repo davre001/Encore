@@ -4,10 +4,11 @@ import asyncio
 import json
 import os
 import statistics
+import threading
 import time
 from datetime import datetime, timezone
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 
 from .. import storage
 from ..config import DATA_DIR, VERDICT_MIN_AGE_MS
@@ -40,6 +41,8 @@ def _format_day(ts_ms: Optional[int], fallback: Optional[str] = None) -> str:
 
 _ANALYTICS_CACHE: dict[str, tuple[float, AnalyticsDataResponse]] = {}
 _ANALYTICS_CACHE_TTL_S = 60.0
+_ANALYTICS_LOCK = threading.Lock()
+_ANALYTICS_REFRESHING: set[str] = set()
 
 
 def _user_review_window(user_id: Optional[str]) -> tuple[int, int]:
@@ -53,20 +56,13 @@ def _user_review_window(user_id: Optional[str]) -> tuple[int, int]:
     return 24, VERDICT_MIN_AGE_MS
 
 
-@router.get("", response_model=AnalyticsDataResponse)
-def get_analytics(
-    user_id: Optional[str] = Depends(get_user_id),
-) -> AnalyticsDataResponse:
-    """Retrieve live YouTube analytics for this user's published posts.
-
-    Defined as a sync handler so FastAPI runs it in its worker threadpool and
-    never blocks the asyncio event loop for /api/projects or other routes.
-    """
-    review_hours, review_window_ms = _user_review_window(user_id)
-    cache_key = f"{user_id or '__anon__'}:{review_hours}"
-    cached = _ANALYTICS_CACHE.get(cache_key)
-    if cached and (time.monotonic() - cached[0]) < _ANALYTICS_CACHE_TTL_S:
-        return cached[1]
+def _compute_analytics(
+    user_id: Optional[str],
+    review_hours: int,
+    review_window_ms: int,
+    *,
+    fetch_live_yt: bool,
+) -> tuple[AnalyticsDataResponse, list[str]]:
     with SessionLocal() as db:
         pa_q = db.query(PostAnalytics)
         if user_id:
@@ -82,13 +78,13 @@ def get_analytics(
             proj_q = proj_q.filter(Project.user_id == user_id)
         project_posts = proj_q.order_by(Project.updated_at.desc()).limit(100).all()
 
-        # Fetch live YouTube stats in a single batched API call (up to 50 IDs/call)
-        # instead of one sequential network request per post.
         all_video_ids = [
             *(row.post_id for row in post_rows if row.post_id),
             *(proj.post_id for proj in project_posts if proj.post_id),
         ]
-        live_yt = youtube.batch_stats(all_video_ids, user_id=user_id)
+        # Fetch live YouTube stats in a single batched API call when requested;
+        # otherwise serve the last-persisted DB rows immediately.
+        live_yt = youtube.batch_stats(all_video_ids, user_id=user_id) if fetch_live_yt else {}
 
         project_by_id = {proj.id: proj for proj in project_posts}
         project_by_post_id = {proj.post_id: proj for proj in project_posts if proj.post_id}
@@ -351,8 +347,78 @@ def get_analytics(
             summary=summary,
             playbook=playbook_list,
         )
-        _ANALYTICS_CACHE[cache_key] = (time.monotonic(), response)
-        return response
+        return response, all_video_ids
+
+
+def _schedule_live_refresh(
+    user_id: Optional[str],
+    review_hours: int,
+    review_window_ms: int,
+    cache_key: str,
+) -> bool:
+    if not youtube.connected(user_id):
+        return False
+    with _ANALYTICS_LOCK:
+        if cache_key in _ANALYTICS_REFRESHING:
+            return True
+        _ANALYTICS_REFRESHING.add(cache_key)
+
+    def _worker() -> None:
+        try:
+            fresh, _ = _compute_analytics(
+                user_id,
+                review_hours,
+                review_window_ms,
+                fetch_live_yt=True,
+            )
+            _ANALYTICS_CACHE[cache_key] = (time.monotonic(), fresh)
+        except Exception:
+            pass
+        finally:
+            with _ANALYTICS_LOCK:
+                _ANALYTICS_REFRESHING.discard(cache_key)
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return True
+
+
+@router.get("", response_model=AnalyticsDataResponse)
+def get_analytics(
+    response: Response,
+    user_id: Optional[str] = Depends(get_user_id),
+) -> AnalyticsDataResponse:
+    """Retrieve YouTube analytics immediately from cache/DB and refresh live stats in background.
+
+    Defined as a sync handler so FastAPI runs it in its worker threadpool and
+    never blocks the asyncio event loop for /api/projects or other routes.
+    """
+    review_hours, review_window_ms = _user_review_window(user_id)
+    cache_key = f"{user_id or '__anon__'}:{review_hours}"
+    cached = _ANALYTICS_CACHE.get(cache_key)
+    if cached:
+        if (time.monotonic() - cached[0]) < _ANALYTICS_CACHE_TTL_S:
+            return cached[1]
+        if _schedule_live_refresh(user_id, review_hours, review_window_ms, cache_key):
+            response.headers["X-Analytics-Refreshing"] = "1"
+        return cached[1]
+
+    db_response, all_video_ids = _compute_analytics(
+        user_id,
+        review_hours,
+        review_window_ms,
+        fetch_live_yt=False,
+    )
+    has_real_videos = any(
+        vid and not str(vid).startswith(("yt_", "post_")) for vid in all_video_ids
+    )
+    if has_real_videos and _schedule_live_refresh(
+        user_id, review_hours, review_window_ms, cache_key
+    ):
+        _ANALYTICS_CACHE[cache_key] = (0.0, db_response)
+        response.headers["X-Analytics-Refreshing"] = "1"
+    else:
+        _ANALYTICS_CACHE[cache_key] = (time.monotonic(), db_response)
+    return db_response
 
 
 @router.get("/playbook", response_model=list[PlaybookRow])

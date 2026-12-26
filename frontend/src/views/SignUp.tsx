@@ -11,7 +11,7 @@ export default function SignUp() {
 
   useEffect(() => {
     if (ready && user) {
-      router.replace("/home");
+      router.replace(user.onboarded ? "/home" : "/onboarding");
     }
   }, [ready, user, router]);
 

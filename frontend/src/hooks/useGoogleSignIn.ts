@@ -91,7 +91,7 @@ export function useGoogleSignIn(options?: { onError?: (err: unknown) => void }) 
         sub: user.id,
       });
       signIn(synced);
-      router.push(synced.user.onboarded ? "/home" : "/onboarding");
+      router.replace(synced.user.onboarded ? "/home" : "/onboarding");
     } catch (e) {
       options?.onError?.(e);
     }

@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { Check, ChevronDown, ChevronUp, CircleAlert, Clock, Film, Minus, TrendingUp } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
-import { loadAnalytics } from "@/lib/analyticsCache";
+import { loadAnalytics, readCachedAnalytics } from "@/lib/analyticsCache";
 import AnalyticsBarChart from "@/components/charts/AnalyticsBarChart";
 import VerdictDonut from "@/components/charts/VerdictDonut";
 import Reveal from "@/components/motion/Reveal";
@@ -47,23 +47,27 @@ const VERDICT_ICON = {
   pending: Clock,
 } as const;
 
+const EMPTY_ANALYTICS: AnalyticsData = {
+  posts: [],
+  summary: {
+    posts: 0,
+    totalViews: 0,
+    median: 0,
+    hitRate: 0,
+    hits: 0,
+    flops: 0,
+    mids: 0,
+  },
+  playbook: [],
+};
+
 export default function Home() {
   const { user } = useAuth();
   const [now, setNow] = useState(() => new Date());
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [analytics, setAnalytics] = useState<AnalyticsData>({
-    posts: [],
-    summary: {
-      posts: 0,
-      totalViews: 0,
-      median: 0,
-      hitRate: 0,
-      hits: 0,
-      flops: 0,
-      mids: 0,
-    },
-    playbook: [],
-  });
+  const [projects, setProjects] = useState<Project[]>(() => loadProjects());
+  const [analytics, setAnalytics] = useState<AnalyticsData>(
+    () => readCachedAnalytics(user?.id) ?? EMPTY_ANALYTICS,
+  );
 
   useEffect(() => {
     const cached = loadProjects();
@@ -190,7 +194,7 @@ export default function Home() {
         </Link>
       </Reveal>
 
-      <Stagger className="kpis" stagger={0.07}>
+      <Stagger className="kpis" stagger={0.04} inView={false}>
         {cards.map((card) => (
           <StaggerItem as="article" key={card.label} className="kpis__cell">
             <span className="kpis__label">{card.label}</span>

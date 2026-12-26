@@ -13,6 +13,7 @@ import {
 import { usePathname, useRouter } from "next/navigation";
 import * as api from "@/api/client";
 import { CookiePanel } from "@/components/ui/cookie-banner-1";
+import { prefetchAnalytics } from "@/lib/analyticsCache";
 import {
   hasLocalDevicePasskey,
   markLocalDevicePasskey,
@@ -123,6 +124,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     setUser(stored);
     localStorage.setItem(LAST_ACTIVE_KEY, String(Date.now()));
+    prefetchAnalytics(stored.id);
     setReady(true);
 
     // Validate session with the server and sync server's idle timeout setting
@@ -197,6 +199,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch {
       /* ignore */
     }
+    prefetchAnalytics(session.user.id);
     // First time signing in on this device -> prompt to generate a device passkey
     if (supportsPasskeys() && !hasLocalDevicePasskey(session.user.id)) {
       setPasskeyError(null);

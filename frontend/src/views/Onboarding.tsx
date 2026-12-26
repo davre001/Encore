@@ -31,6 +31,12 @@ export default function Onboarding() {
   const initializedRef = useRef(false);
 
   useEffect(() => {
+    if (user?.onboarded) {
+      router.replace("/home");
+    }
+  }, [user?.onboarded, router]);
+
+  useEffect(() => {
     if (!user || initializedRef.current) return;
     initializedRef.current = true;
     setName(user.name ?? "");
@@ -68,7 +74,7 @@ export default function Onboarding() {
     };
   }, [user, nameEdited, subsEdited]);
 
-  if (!user) return null;
+  if (!user || user.onboarded) return null;
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();

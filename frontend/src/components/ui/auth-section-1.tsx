@@ -123,7 +123,7 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
     try {
       const session = await signInWithPasskey(email);
       signIn(session, true);
-      router.push(session.user.onboarded ? "/home" : "/onboarding");
+      router.replace(session.user.onboarded ? "/home" : "/onboarding");
     } catch (err: unknown) {
       setError(formatAuthError(err));
     } finally {
@@ -185,7 +185,7 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
     try {
       const session = await verifyEmailCode(normalizedEmail, trimmedCode);
       signIn(session, true);
-      router.push(session.user.onboarded ? "/home" : "/onboarding");
+      router.replace(session.user.onboarded ? "/home" : "/onboarding");
     } catch (err: unknown) {
       setOtpError(formatAuthError(err));
     } finally {

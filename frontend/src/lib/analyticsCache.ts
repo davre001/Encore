@@ -3,51 +3,107 @@ import type { AnalyticsData } from "@/types";
 
 const keyFor = (userId?: string | null) => `encore.analytics.cache.${userId ?? "anon"}`;
 
+const memoryCache = new Map<string, AnalyticsData>();
+const inFlight = new Map<string, Promise<{ data: AnalyticsData; refreshing: boolean }>>();
+
 /** The last analytics this user saw, so a page never starts from a blank 0. */
 export function readCachedAnalytics(userId?: string | null): AnalyticsData | null {
+  const key = keyFor(userId);
+  const mem = memoryCache.get(key);
+  if (mem?.summary) return mem;
+  if (typeof window === "undefined") return null;
   try {
-    const raw = window.localStorage.getItem(keyFor(userId));
+    const raw = window.localStorage.getItem(key);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as AnalyticsData;
-    return parsed?.summary ? parsed : null;
+    if (parsed?.summary) {
+      memoryCache.set(key, parsed);
+      return parsed;
+    }
+    return null;
   } catch {
     return null;
   }
 }
 
+function writeCachedAnalytics(userId: string | null | undefined, data: AnalyticsData): void {
+  const key = keyFor(userId);
+  memoryCache.set(key, data);
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(key, JSON.stringify(data));
+  } catch {
+    /* storage full or unavailable */
+  }
+}
+
+function fetchAnalyticsDeduped(
+  userId?: string | null,
+): Promise<{ data: AnalyticsData; refreshing: boolean }> {
+  const key = keyFor(userId);
+  const existing = inFlight.get(key);
+  if (existing) return existing;
+
+  const promise = api
+    .getAnalyticsWithMeta()
+    .then((result) => {
+      if (result?.data?.summary) {
+        writeCachedAnalytics(userId, result.data);
+      }
+      return result;
+    })
+    .finally(() => {
+      inFlight.delete(key);
+    });
+
+  inFlight.set(key, promise);
+  return promise;
+}
+
+/** Warm the analytics cache in the background as soon as auth is ready. */
+export function prefetchAnalytics(userId?: string | null): void {
+  if (typeof window === "undefined" || !userId) return;
+  void fetchAnalyticsDeduped(userId).catch(() => {});
+}
+
 /**
  * Load analytics for a page. Shows the cached numbers straight away, then
- * fetches fresh ones, retrying a few times because the endpoint can be slow or
- * fail transiently. Returns a cancel function.
+ * fetches fresh ones (and follows up once if the backend is refreshing live
+ * YouTube stats in the background). Returns a cancel function.
  */
 export function loadAnalytics(
   userId: string | null | undefined,
   onData: (data: AnalyticsData) => void,
 ): () => void {
   let cancelled = false;
+  let timerId: number | null = null;
+
   const cached = readCachedAnalytics(userId);
   if (cached) onData(cached);
 
-  const attemptLoad = (attempt: number) => {
-    api
-      .getAnalytics()
-      .then((data) => {
+  const attemptLoad = (attempt: number, allowFollowUp: boolean) => {
+    fetchAnalyticsDeduped(userId)
+      .then(({ data, refreshing }) => {
         if (cancelled || !data || !data.summary) return;
         onData(data);
-        try {
-          window.localStorage.setItem(keyFor(userId), JSON.stringify(data));
-        } catch {
-          /* storage full or unavailable */
+        if (refreshing && allowFollowUp) {
+          timerId = window.setTimeout(() => {
+            if (!cancelled) attemptLoad(0, false);
+          }, 2000);
         }
       })
       .catch(() => {
         if (cancelled || attempt >= 3) return;
-        window.setTimeout(() => attemptLoad(attempt + 1), 3000 * (attempt + 1));
+        timerId = window.setTimeout(
+          () => attemptLoad(attempt + 1, allowFollowUp),
+          800 * (attempt + 1),
+        );
       });
   };
-  attemptLoad(0);
+  attemptLoad(0, true);
 
   return () => {
     cancelled = true;
+    if (timerId !== null) window.clearTimeout(timerId);
   };
 }

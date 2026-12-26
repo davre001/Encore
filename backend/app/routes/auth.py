@@ -12,6 +12,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from ..config import (
@@ -95,6 +96,20 @@ def _notify_unrecognized_device(user: User, device: str, ip: str) -> None:
         },
         daemon=True,
     ).start()
+
+
+def _find_user_by_email(db: Session, email: str) -> User | None:
+    normalized = email.strip().lower()
+    if not normalized:
+        return None
+    return db.query(User).filter(func.lower(User.email) == normalized).first()
+
+
+def _ensure_existing_user_onboarded(db: Session, user: User) -> None:
+    if not user.onboarded:
+        user.onboarded = True
+        db.commit()
+        db.refresh(user)
 
 
 def _auth_response(
@@ -197,7 +212,7 @@ def signin(
 ) -> AuthResponse:
     """Sign in with email and password."""
     email = body.email.strip().lower()
-    user = db.query(User).filter(User.email == email).first()
+    user = _find_user_by_email(db, email)
 
     if not user or not user.check_password(body.password):
         raise HTTPException(
@@ -205,6 +220,7 @@ def signin(
             detail="Invalid email or password.",
         )
 
+    _ensure_existing_user_onboarded(db, user)
     return _auth_response(user, request, response)
 
 
@@ -223,12 +239,18 @@ def google_auth(
             detail="Google profile must include a valid email.",
         )
 
-    user = db.query(User).filter(User.email == email).first()
+    user = _find_user_by_email(db, email)
 
     if user:
-        # Existing user: update avatar if newly available
+        # Existing user: update avatar if newly available and skip onboarding
+        changed = False
         if body.picture and not user.picture:
             user.picture = body.picture
+            changed = True
+        if not user.onboarded:
+            user.onboarded = True
+            changed = True
+        if changed:
             db.commit()
             db.refresh(user)
     else:
@@ -725,10 +747,16 @@ def github_oauth_callback(
     except Exception:
         return RedirectResponse(f"{frontend_auth}?github_error=network")
 
-    user = db.query(User).filter(User.email == email).first()
+    user = _find_user_by_email(db, email)
     if user:
+        changed = False
         if avatar and not user.picture:
             user.picture = avatar
+            changed = True
+        if not user.onboarded:
+            user.onboarded = True
+            changed = True
+        if changed:
             db.commit()
             db.refresh(user)
     else:
@@ -883,7 +911,7 @@ def passkey_login_options(
     challenge = passkeys.issue_challenge("login")
     allow_credentials: list[dict] = []
     if body.email:
-        user = db.query(User).filter(User.email == body.email.strip().lower()).first()
+        user = _find_user_by_email(db, body.email)
         if user:
             allow_credentials = [
                 {"id": p["credentialId"], "type": "public-key"}
@@ -991,8 +1019,10 @@ def verify_email_code(
 
     _EMAIL_LOGIN_CODES.pop(email, None)
 
-    user = db.query(User).filter(User.email == email).first()
-    if not user:
+    user = _find_user_by_email(db, email)
+    if user:
+        _ensure_existing_user_onboarded(db, user)
+    else:
         display_name = email.split("@")[0].replace(".", " ").replace("_", " ").title() or "Creator"
         user = User(
             id=User.new_id(),
@@ -1073,8 +1103,10 @@ def verify_magic_link(
             detail="This sign-in link is invalid or has expired. Please request a new one.",
         )
 
-    user = db.query(User).filter(User.email == email).first()
-    if not user:
+    user = _find_user_by_email(db, email)
+    if user:
+        _ensure_existing_user_onboarded(db, user)
+    else:
         display_name = email.split("@")[0].replace(".", " ").replace("_", " ").title() or "Creator"
         user = User(
             id=User.new_id(),

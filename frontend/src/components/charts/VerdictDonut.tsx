@@ -1,7 +1,7 @@
 "use client";
 
 import { motion } from "motion/react";
-import { EASE, VIEWPORT } from "@/lib/motion";
+import { EASE } from "@/lib/motion";
 import { useReducedMotionSafe } from "@/components/motion/useReducedMotionSafe";
 
 type VerdictDonutProps = {
@@ -65,9 +65,8 @@ export default function VerdictDonut({ hits, mids, flops }: VerdictDonutProps) {
                   pathLength: reduced ? arc.fraction : 0,
                   pathOffset: arc.offset,
                 }}
-                whileInView={{ pathLength: arc.fraction, pathOffset: arc.offset }}
-                viewport={VIEWPORT}
-                transition={reduced ? { duration: 0 } : { duration: 0.9, ease: EASE }}
+                animate={{ pathLength: arc.fraction, pathOffset: arc.offset }}
+                transition={reduced ? { duration: 0 } : { duration: 0.4, ease: EASE }}
               />
             ))}
           </g>

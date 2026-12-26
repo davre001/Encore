@@ -982,9 +982,18 @@ export async function deleteProject(
    ANALYTICS & PLAYBOOK
    ========================================================================= */
 
-export async function getAnalytics(): Promise<AnalyticsData> {
+export async function getAnalyticsWithMeta(): Promise<{
+  data: AnalyticsData;
+  refreshing: boolean;
+}> {
   const res = await fetch(`${API}/analytics`, { headers: userHeaders() });
-  return handleResponse<AnalyticsData>(res);
+  const refreshing = res.headers.get("x-analytics-refreshing") === "1";
+  const data = await handleResponse<AnalyticsData>(res);
+  return { data, refreshing };
+}
+
+export async function getAnalytics(): Promise<AnalyticsData> {
+  return (await getAnalyticsWithMeta()).data;
 }
 
 export async function diagnoseProject(projectId: string): Promise<FlopDiagnosis> {

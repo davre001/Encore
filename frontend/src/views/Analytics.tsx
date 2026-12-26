@@ -7,7 +7,7 @@ import AnalyticsLineChart from "@/components/charts/AnalyticsLineChart";
 import ViewsVsMedianChart from "@/components/charts/ViewsVsMedianChart";
 import Reveal from "@/components/motion/Reveal";
 import { useAuth } from "@/context/AuthContext";
-import { loadAnalytics } from "@/lib/analyticsCache";
+import { loadAnalytics, readCachedAnalytics } from "@/lib/analyticsCache";
 import type { AnalyticsData } from "@/types";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -28,22 +28,26 @@ function computeMedian(values: number[]): number {
     : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
 }
 
+const EMPTY_ANALYTICS: AnalyticsData = {
+  posts: [],
+  summary: {
+    posts: 0,
+    totalViews: 0,
+    median: 0,
+    hitRate: 0,
+    hits: 0,
+    flops: 0,
+    mids: 0,
+  },
+  playbook: [],
+};
+
 export default function Analytics() {
   const { user } = useAuth();
   const [range, setRange] = useState<AnalyticsRange>("week");
-  const [data, setData] = useState<AnalyticsData>({
-    posts: [],
-    summary: {
-      posts: 0,
-      totalViews: 0,
-      median: 0,
-      hitRate: 0,
-      hits: 0,
-      flops: 0,
-      mids: 0,
-    },
-    playbook: [],
-  });
+  const [data, setData] = useState<AnalyticsData>(
+    () => readCachedAnalytics(user?.id) ?? EMPTY_ANALYTICS,
+  );
 
   useEffect(() => {
     const cancelAnalytics = loadAnalytics(user?.id, setData);
