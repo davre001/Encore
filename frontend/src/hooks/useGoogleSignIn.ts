@@ -61,7 +61,10 @@ function parseJwt(token: string): User {
  * Google sign-in, shared by `GoogleSignInButton` and the landing hero CTA so the
  * auth flow is not duplicated per call site.
  */
-export function useGoogleSignIn(options?: { onError?: (err: unknown) => void }) {
+export function useGoogleSignIn(options?: {
+  onError?: (err: unknown) => void;
+  onLoadingChange?: (loading: boolean) => void;
+}) {
   const router = useRouter();
   const { signIn } = useAuth();
   const clientId = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID;
@@ -80,6 +83,7 @@ export function useGoogleSignIn(options?: { onError?: (err: unknown) => void }) 
 
   async function finish(user: User) {
     if (!user.email || user.id === "local") {
+      options?.onLoadingChange?.(false);
       options?.onError?.(createHttpError(422));
       return;
     }
@@ -93,22 +97,26 @@ export function useGoogleSignIn(options?: { onError?: (err: unknown) => void }) 
       signIn(synced);
       router.replace(synced.user.onboarded ? "/home" : "/onboarding");
     } catch (e) {
+      options?.onLoadingChange?.(false);
       options?.onError?.(e);
     }
   }
 
   function signInWithGoogle() {
     if (!clientId) {
+      options?.onLoadingChange?.(false);
       options?.onError?.(createHttpError(503));
       return;
     }
 
     // 1. Prefer Google OAuth2 popup: opens standard Google account chooser directly on button click
     if (window.google?.accounts?.oauth2) {
+      options?.onLoadingChange?.(true);
       const client = window.google.accounts.oauth2.initTokenClient({
         client_id: clientId,
         scope: "openid email profile",
         error_callback: (err) => {
+          options?.onLoadingChange?.(false);
           if (err?.type === "popup_closed") {
             options?.onError?.(createCanceledError());
           } else {
@@ -121,10 +129,12 @@ export function useGoogleSignIn(options?: { onError?: (err: unknown) => void }) 
             tokenRes.error === "user_cancel" ||
             tokenRes.error === "interaction_required"
           ) {
+            options?.onLoadingChange?.(false);
             options?.onError?.(createCanceledError());
             return;
           }
           if (tokenRes.error || !tokenRes.access_token) {
+            options?.onLoadingChange?.(false);
             options?.onError?.(createHttpError(401));
             return;
           }
@@ -133,6 +143,7 @@ export function useGoogleSignIn(options?: { onError?: (err: unknown) => void }) 
               headers: { Authorization: `Bearer ${tokenRes.access_token}` },
             });
             if (!userRes.ok) {
+              options?.onLoadingChange?.(false);
               options?.onError?.(createHttpError(userRes.status));
               return;
             }
@@ -149,6 +160,7 @@ export function useGoogleSignIn(options?: { onError?: (err: unknown) => void }) 
               picture: info.picture,
             });
           } catch (err) {
+            options?.onLoadingChange?.(false);
             options?.onError?.(err);
           }
         },
@@ -159,6 +171,7 @@ export function useGoogleSignIn(options?: { onError?: (err: unknown) => void }) 
 
     // 2. Fallback to Google ID Token / One Tap
     if (window.google?.accounts?.id) {
+      options?.onLoadingChange?.(true);
       window.google.accounts.id.initialize({
         client_id: clientId,
         callback: (response) => finish(parseJwt(response.credential)),
@@ -169,12 +182,14 @@ export function useGoogleSignIn(options?: { onError?: (err: unknown) => void }) 
             notification.getDismissedReason?.() !== "credential_returned") ||
           notification?.isSkippedMoment?.()
         ) {
+          options?.onLoadingChange?.(false);
           options?.onError?.(createCanceledError());
         }
       });
       return;
     }
 
+    options?.onLoadingChange?.(false);
     options?.onError?.(createHttpError(503));
   }
 

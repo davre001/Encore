@@ -1,7 +1,7 @@
 "use client";
 
 import { GrainGradient } from "@paper-design/shaders-react";
-import { AlertCircle, ArrowLeft, KeyRound, Loader2, Mail, X } from "lucide-react";
+import { AlertCircle, ArrowLeft, KeyRound, Mail, X } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from "react";
@@ -12,6 +12,7 @@ import {
   verifyEmailCode,
 } from "@/api/client";
 import { DominoCode } from "@/components/ui/domino-code";
+import { Spokes } from "@/components/ui/spokes";
 import { useAuth } from "@/context/AuthContext";
 import { useGoogleSignIn } from "@/hooks/useGoogleSignIn";
 import {
@@ -31,13 +32,14 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
   const router = useRouter();
   const { signIn } = useAuth();
   const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
   const { signInWithGoogle } = useGoogleSignIn({
     onError: (err) => setError(formatAuthError(err)),
+    onLoadingChange: setLoading,
   });
 
   const [mounted, setMounted] = useState(false);
   const [passkeySupported, setPasskeySupported] = useState(false);
-  const [loading, setLoading] = useState(false);
   const [email, setEmail] = useState("");
 
   const [otpModalOpen, setOtpModalOpen] = useState(false);
@@ -143,7 +145,7 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
 
     const normalizedEmail = email.trim().toLowerCase();
     if (!normalizedEmail || !normalizedEmail.includes("@")) {
-      setError(formatHttpStatusError(400));
+      setError("Please enter a valid email address.");
       return;
     }
 
@@ -248,7 +250,7 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
               >
                 {loading ? (
                   <>
-                    <Loader2 className="size-5 animate-spin" aria-hidden="true" />
+                    <Spokes className="size-5 text-black" aria-hidden="true" />
                     <span className="sr-only">Loading</span>
                   </>
                 ) : (
@@ -337,9 +339,9 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
                 submit: "Verify",
                 checking: "Verifying",
                 done: "Verified",
-                wrong: formatHttpStatusError(400),
+                wrong: "Invalid or expired OTP code.",
                 failed: formatHttpStatusError(otpFailedStatus),
-                incomplete: formatHttpStatusError(400),
+                incomplete: "Enter all {length} digits.",
                 back: "Change email address",
               }}
               onVerify={async (code) => {
