@@ -241,8 +241,8 @@
 
 .profile__card .profile__exp-tabs {
   width: 100%;
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  display: flex;
+  flex-wrap: nowrap;
   border-radius: 0.65rem;
   padding: 0.2rem;
   min-height: 2.625rem;
@@ -256,7 +256,11 @@
 }
 
 .profile__card .profile__exp-tabs .chip {
+  flex: 1 1 auto;
+  min-width: 0;
   justify-content: center;
+  text-align: center;
+  white-space: nowrap;
   border-radius: 0.45rem;
   padding: 0.35rem 0.5rem;
   background: transparent;
@@ -275,7 +279,8 @@
   box-shadow: none;
 }
 
-.profile__card .profile__exp-tabs .chip.is-on {
+.profile__card .profile__exp-tabs .chip.is-on,
+.profile__card .profile__exp-tabs .chip.is-on:hover {
   background: #ffffff;
   border-color: transparent;
   color: #000000;
@@ -628,6 +633,15 @@
 @media (max-width: 640px) {
   .profile {
     padding: 1.2rem 1.1rem 8rem;
+  }
+
+  .profile__card {
+    padding: 1.05rem;
+  }
+
+  .profile__card .profile__exp-tabs .chip {
+    padding: 0.38rem 0.45rem;
+    font-size: 0.82rem;
   }
 
   .profile__fields {
