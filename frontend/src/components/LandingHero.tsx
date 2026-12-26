@@ -1,165 +1,237 @@
 "use client";
 
-import { useEffect, useState, type MouseEvent } from "react";
-import {
-  OrbitalHeroSection,
-  SOLAR_SYSTEM,
-  type Planet,
-} from "@/components/ui/orbital-hero-section";
+import { motion } from "motion/react";
+import { MoveHorizontal, Play } from "lucide-react";
+import EdgeBlurMarqueeHero, {
+  type EdgeBlurMarqueeImage,
+} from "@/components/ui/edge-blur-marquee-hero";
+import { Badge, BadgeDot } from "@/components/ui/badge-2";
+import { Button } from "@/components/ui/button";
 import StartProjectButton from "@/components/ui/start-project-button";
+import { useReducedMotionSafe } from "@/components/motion/useReducedMotionSafe";
+import { cn } from "@/lib/utils";
+import { EASE } from "@/lib/motion";
 
-/* ---------------------------------------------------------------------------
- * Encore's sky is burnt, never yellow.
- *
- * The stock component ships blue bodies (Earth, Uranus, Neptune) and gold/straw
- * ones (Venus, Saturn, cream Mercury). The hero has to read pure burnt-orange /
- * copper / ember — no blue, and (per the brief) no yellow — so every planet is
- * pinned into one tight ~27deg orange-copper family here over SOLAR_SYSTEM.
- * Only Mars keeps its own default (ember red #ff4a32) as the single hotter
- * accent. (The Sun's glow + drift-track are baked into the component; those are
- * de-yellowed in orbital-hero-section.tsx, and its light is warmed to a peachy
- * white via the sunColor prop below.)
- *
- * Module scope keeps the array identity stable across renders — the canvas
- * rebuilds its orbit maths only when the planet set actually changes.
- * ------------------------------------------------------------------------- */
-const RECOLOR: Record<string, string> = {
-  Mercury: "#f2c39c", // pale copper (was cream #ffe9c7)
-  Venus: "#ef9a52", //   warm orange (was gold #ffc65a)
-  Earth: "#ff9d4d", //   burnt amber — the bright signature body (keeps glow 1.1)
-  Jupiter: "#f5933c", // deep orange (was yellow-orange #ffa62e)
-  Saturn: "#d8935a", //  tan-copper (was straw #ffd884)
-  Uranus: "#e3a877", //  copper-tan (was cyan)
-  Neptune: "#d07b39", // deep copper (was blue)
-};
+const ENCORE_MARQUEE_ROWS: EdgeBlurMarqueeImage[][] = [
+  // Row 1 (LTR): Podcasts & Filming
+  [
+    {
+      src: "https://assets.mixkit.co/videos/2948/2948-thumb-720-0.jpg",
+      alt: "Podcast studio recording",
+    },
+    {
+      src: "https://assets.mixkit.co/videos/2963/2963-thumb-720-0.jpg",
+      alt: "Creator speaking into a broadcast mic",
+    },
+    {
+      src: "https://assets.mixkit.co/videos/1512/1512-thumb-720-0.jpg",
+      alt: "Professional video camera recording a talk",
+    },
+    {
+      src: "https://assets.mixkit.co/videos/2952/2952-thumb-720-0.jpg",
+      alt: "Broadcasters recording in studio",
+    },
+    {
+      src: "https://assets.mixkit.co/videos/44062/44062-thumb-720-0.jpg",
+      alt: "Behind the scenes commercial shoot",
+    },
+  ],
+  // Row 2 (RTL): Video Editing & Timelines
+  [
+    {
+      src: "https://assets.mixkit.co/videos/50610/50610-thumb-720-0.jpg",
+      alt: "Video editing timeline on screen",
+    },
+    {
+      src: "https://assets.mixkit.co/videos/5381/5381-thumb-720-0.jpg",
+      alt: "Timelapse of creator editing video",
+    },
+    {
+      src: "https://assets.mixkit.co/videos/50605/50605-thumb-720-0.jpg",
+      alt: "Close-up of video editing software",
+    },
+    {
+      src: "https://assets.mixkit.co/videos/21546/21546-thumb-720-0.jpg",
+      alt: "Video editor working on large monitor",
+    },
+    {
+      src: "https://assets.mixkit.co/videos/44074/44074-thumb-720-0.jpg",
+      alt: "Close-up of creator cutting footage",
+    },
+  ],
+  // Row 3 (LTR): Studio Gear & Cameras
+  [
+    {
+      src: "https://assets.mixkit.co/videos/44049/44049-thumb-720-0.jpg",
+      alt: "Condenser microphone studio close-up",
+    },
+    {
+      src: "https://assets.mixkit.co/videos/2378/2378-thumb-720-0.jpg",
+      alt: "DSLR camera lens pulling focus",
+    },
+    {
+      src: "https://assets.mixkit.co/videos/32389/32389-thumb-720-0.jpg",
+      alt: "Studio audio sound level LED indicators",
+    },
+    {
+      src: "https://assets.mixkit.co/videos/2374/2374-thumb-720-0.jpg",
+      alt: "DSLR camera shutter opening",
+    },
+    {
+      src: "https://assets.mixkit.co/videos/44071/44071-thumb-720-0.jpg",
+      alt: "Creator editing clips at workstation",
+    },
+  ],
+];
 
-const ENCORE_SYSTEM: Planet[] = SOLAR_SYSTEM.map((p) =>
-  RECOLOR[p.name] ? { ...p, color: RECOLOR[p.name] } : p,
-);
-
-/**
- * Watches a media query and reports whether it matches. Starts false on the
- * server and the first client paint (so SSR and hydration agree), then settles
- * to the real value in an effect — the hero renders its desktop framing for a
- * frame before flipping to mobile, which is invisible in practice.
- */
-function useNarrow(query = "(max-width: 767px)"): boolean {
-  const [narrow, setNarrow] = useState(false);
-  useEffect(() => {
-    const mq = window.matchMedia(query);
-    const sync = () => setNarrow(mq.matches);
-    sync();
-    mq.addEventListener("change", sync);
-    return () => mq.removeEventListener("change", sync);
-  }, [query]);
-  return narrow;
-}
-
-/** The story's first section — the smooth-scroll target for the ghost CTA. */
-const FIRST_STORY_SECTION = "the-long-take";
-
-/* The three brand classes (.landing-hero__eyebrow/__title/__lede) are unlayered
- * and carry a centred layout (margin-inline:auto etc.). Inline styles beat a
- * non-!important stylesheet rule, so these pull the copy flush-left for the
- * scrim composition while the font / weight / uppercase treatment rides along. */
-const LEFT = { marginInline: 0, textAlign: "left" as const };
+const HEADLINE_WORDS = [
+  { text: "Turn", highlight: false },
+  { text: "long", highlight: false },
+  { text: "takes", highlight: false },
+  { text: "into", highlight: false },
+  { text: "Shorts", highlight: true },
+  { text: "that", highlight: true },
+  { text: "land.", highlight: true },
+];
 
 export default function LandingHero() {
-  const narrow = useNarrow();
+  const reduced = useReducedMotionSafe();
 
-  // Desktop keeps the Sun up and to the right and veils the left third for the
-  // copy; mobile drops the Sun low and veils the top, so the text clears it.
-  const framing = narrow
-    ? {
-        focus: [0.5, 0.84] as [number, number],
-        scrim: "top" as const,
-        scrimStrength: 0.94,
-        viewRadius: 2.1,
-        lead: 0.05,
-        glow: 0.55,
-      }
-    : {
-        focus: [0.72, 0.44] as [number, number],
-        scrim: "left" as const,
-        scrimStrength: 0.92,
-        viewRadius: 3.1,
-        lead: 0.12,
-        glow: 1,
-      };
-
-  function scrollToStory(event: MouseEvent<HTMLAnchorElement>) {
-    const el = document.getElementById(FIRST_STORY_SECTION);
-    if (!el) return; // fall through to the plain #anchor jump
-    event.preventDefault();
-    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    window.scrollTo({
-      top: el.getBoundingClientRect().top + window.scrollY,
-      behavior: reduce ? "auto" : "smooth",
-    });
+  function scrollToWorkflow() {
+    const el = document.getElementById("workflow");
+    if (!el) return;
+    el.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
   }
 
   return (
-    <section
-      className="relative w-full min-h-[100svh]"
-      style={{ minHeight: "100svh", backgroundColor: "#000000" }}
-    >
-      <OrbitalHeroSection
-        planets={ENCORE_SYSTEM}
-        sunColor="#ffe9dd"
-        focus={framing.focus}
-        scrim={framing.scrim}
-        scrimStrength={framing.scrimStrength}
-        viewRadius={framing.viewRadius}
-        lead={framing.lead}
-        glow={framing.glow}
+    <section className="relative h-[calc(100svh-4rem)] min-h-[640px] w-full bg-[#050304]">
+      <EdgeBlurMarqueeHero
+        rowImages={ENCORE_MARQUEE_ROWS}
+        rows={3}
+        directions={["ltr", "rtl", "ltr"]}
+        speed={34}
+        draggable
+        dragMode="row"
+        hoverPause={false}
+        cardWidth={340}
+        cardHeight={220}
+        phoneCardWidth={170}
+        phoneCardHeight={120}
+        cardGap={24}
+        rowGap={24}
+        radius={20}
+        sharp={50}
+        curve={90}
+        depth={70}
+        blur={18}
+        stretch={135}
+        smear={55}
+        rainbow={70}
+        wobble={18}
+        sideFade={6}
+        edgeFade={14}
+        backdrop
+        backdropShape="oval"
+        backdropWidth={58}
+        backdropHeight={68}
+        backdropSoftness={26}
+        backdropOpacity={88}
+        backdropBlur={14}
+        background="#050304"
+        backdropColor="#050304"
+        contentWidth={680}
+        headline="Turn long takes into Shorts that land."
       >
-        {/* Copy column. Left-aligned on the veiled edge; on mobile it sits high
-            and clears the low Sun. pt clears the absolute header bar. */}
-        <div className="flex h-full min-h-[100svh] items-start px-6 pt-28 sm:px-10 md:items-center md:pt-0 lg:px-[6vw]">
-          <div className="max-w-full">
-            <p
-              className="landing-hero__eyebrow landing-rise"
-              style={{ ...LEFT, color: "rgba(242, 194, 158, 0.82)", animationDelay: "0.05s" }}
+        <div className="flex flex-col items-center gap-6 px-2 text-center">
+          <motion.div
+            initial={reduced ? false : { opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.5, ease: EASE }}
+          >
+            <Badge
+              variant="outline"
+              size="lg"
+              shape="circle"
+              className="border-amber-500/35 bg-black/70 px-3.5 text-amber-200 backdrop-blur-md"
             >
-              Persistent AI video editor
-            </p>
+              <BadgeDot className="animate-pulse bg-amber-400 opacity-100" />
+              AI video editor for YouTube Shorts
+            </Badge>
+          </motion.div>
 
-            {/* Extended wide bold neo-grotesque treatment on two fixed lines. */}
-            <h1
-              className="landing-hero__title landing-rise mt-3.5"
-              style={{
-                ...LEFT,
-                textShadow: "0 2px 44px rgba(8,5,3,0.6)",
-                animationDelay: "0.16s",
-              }}
-            >
-              <span className="block whitespace-nowrap">Every long take</span>
-              <span className="block whitespace-nowrap">hides a hit</span>
-            </h1>
-
-            <p
-              className="landing-hero__lede landing-rise mt-5"
-              style={{ ...LEFT, animationDelay: "0.32s" }}
-            >
-              Drop a long take. Keep the hits. Cut the flops.
-            </p>
-
-            <div
-              className="landing-rise mt-9 flex flex-wrap items-center gap-3"
-              style={{ animationDelay: "0.46s" }}
-            >
-              <StartProjectButton href="/signup" label="Start new project" size="lg" />
-              <a
-                href={`#${FIRST_STORY_SECTION}`}
-                onClick={scrollToStory}
-                className="rounded-full border border-white/20 px-6 py-3 text-sm text-white/80 transition-colors hover:border-white/45 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f5b168]"
+          <h1 className="landing-hero__title mx-auto text-center">
+            {HEADLINE_WORDS.map((word, idx) => (
+              <motion.span
+                key={`${word.text}-${idx}`}
+                initial={reduced ? false : { opacity: 0, y: 20 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{
+                  duration: 0.55,
+                  delay: reduced ? 0 : 0.08 + idx * 0.06,
+                  ease: EASE,
+                }}
+                className={cn(
+                  "mr-[0.22em] inline-block last:mr-0",
+                  word.highlight &&
+                    "bg-gradient-to-r from-amber-300 via-amber-100 to-white bg-clip-text text-transparent",
+                )}
               >
-                See how it works
-              </a>
-            </div>
-          </div>
+                {word.text}
+              </motion.span>
+            ))}
+          </h1>
+
+          <motion.p
+            initial={reduced ? false : { opacity: 0, y: 14 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{
+              duration: 0.55,
+              delay: reduced ? 0 : 0.45,
+              ease: EASE,
+            }}
+            className="landing-hero__lede mx-auto max-w-xl"
+          >
+            Drop a raw podcast, stream, or vlog. Encore detects the standout
+            moments, builds word-synced captions, posts to YouTube, and learns
+            which hooks win.
+          </motion.p>
+
+          <motion.div
+            initial={reduced ? false : { opacity: 0, y: 14 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{
+              duration: 0.55,
+              delay: reduced ? 0 : 0.56,
+              ease: EASE,
+            }}
+            className="flex flex-wrap items-center justify-center gap-3 pt-1"
+          >
+            <StartProjectButton
+              href="/signup"
+              label="Start new project"
+              size="lg"
+            />
+            <Button variant="outline" size="lg" onClick={scrollToWorkflow}>
+              <Play data-icon="inline-start" />
+              See how it works
+            </Button>
+          </motion.div>
+
+          <motion.div
+            initial={reduced ? false : { opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{
+              duration: 0.55,
+              delay: reduced ? 0 : 0.68,
+              ease: EASE,
+            }}
+            className="inline-flex items-center gap-2 text-xs font-medium text-zinc-400"
+          >
+            <MoveHorizontal className="size-3.5" aria-hidden="true" />
+            <span>Drag any row to scrub</span>
+          </motion.div>
         </div>
-      </OrbitalHeroSection>
+      </EdgeBlurMarqueeHero>
     </section>
   );
 }

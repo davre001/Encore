@@ -12,16 +12,12 @@ interface StartProjectButtonProps {
 }
 
 /**
- * Animated "Start new project" CTA — a burnt-brown adaptation of a 21st.dev
- * pill button. A text pill sits beside a circular icon "coin"; on hover the
- * whole thing deepens to chestnut and the arrow slides out to the right while a
- * second arrow slides in from the left (the classic "arrow travels through"
- * beat).
+ * Animated "Start new project" CTA: a burnt-brown pill button with a circular
+ * arrow coin. On hover the surface deepens to chestnut and the arrow slides out
+ * to the right while a second arrow slides in from the left.
  *
- * Deliberately rebuilt with plain Tailwind + one lucide icon: it does NOT pull
- * in @base-ui/react, does NOT touch the theme tokens, and does NOT overwrite the
- * app-wide shadcn <Button>. Renders as a Next <Link> because both placements
- * (landing header + closing CTA) navigate to signup.
+ * Built with plain Tailwind and one lucide icon. Renders as a Next <Link>
+ * because placements navigate to signup.
  */
 export default function StartProjectButton({
   href = "/signup",
@@ -62,11 +58,11 @@ export default function StartProjectButton({
           dims.coin,
         )}
       >
-        {/* Resting arrow — centred, then slides out to the right on hover. */}
+        {/* Resting arrow: centred, then slides out to the right on hover. */}
         <span className="absolute inset-0 flex items-center justify-center transition-transform duration-500 ease-in-out group-hover:translate-x-[150%] motion-reduce:transition-none">
           <ArrowUpRight className={dims.icon} />
         </span>
-        {/* Incoming arrow — waits off to the left, slides to centre on hover. */}
+        {/* Incoming arrow: waits off to the left, slides to centre on hover. */}
         <span className="absolute inset-0 flex -translate-x-[150%] items-center justify-center transition-transform duration-500 ease-in-out group-hover:translate-x-0 motion-reduce:transition-none">
           <ArrowUpRight className={dims.icon} />
         </span>
