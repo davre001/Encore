@@ -306,3 +306,24 @@ export type AnalyticsData = {
   summary: AnalyticsSummary;
   playbook: PlaybookRow[];
 };
+
+export type NotificationKind =
+  | "video_review"
+  | "engagement"
+  | "security_login"
+  | "info";
+
+export type NotificationItem = {
+  id: string;
+  kind: NotificationKind;
+  title: string;
+  body: string;
+  href?: string | null;
+  read: boolean;
+  createdAt: number;
+};
+
+export type NotificationsResponse = {
+  items: NotificationItem[];
+  unreadCount: number;
+};

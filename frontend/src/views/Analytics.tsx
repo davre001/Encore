@@ -50,7 +50,9 @@ export default function Analytics() {
   );
 
   useEffect(() => {
-    const cancelAnalytics = loadAnalytics(user?.id, setData);
+    const cancelAnalytics = loadAnalytics(user?.id, setData, {
+      pollIntervalMs: 30_000,
+    });
     return cancelAnalytics;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.id]);

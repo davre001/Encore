@@ -43,13 +43,14 @@ from ..models.schemas import (
 from ..models.user import (
     ChatMessage,
     MindMemory,
+    Notification,
     PasswordReset,
     PlaybookRule,
     PostAnalytics,
     Project,
     User,
 )
-from ..services import minds, passkeys, sessions
+from ..services import minds, notifications as notifications_service, passkeys, sessions
 from ..services.email import (
     EMAIL_DEBUG_LOG_CODES,
     generate_six_digit_code,
@@ -95,6 +96,13 @@ def _set_session_cookie(response: Response | None, token: str) -> None:
 def _notify_unrecognized_device(user: User, device: str, ip: str) -> None:
     when_label = datetime.now(timezone.utc).strftime("%b %d, %Y at %H:%M UTC")
     settings_url = f"{FRONTEND_ORIGIN.rstrip('/')}/settings"
+    notifications_service.create_notification(
+        user.id,
+        kind="security_login",
+        title="New sign-in detected",
+        body=f"Signed in from {device} ({ip}) on {when_label}.",
+        href="/settings",
+    )
     threading.Thread(
         target=send_new_device_login_email,
         kwargs={
@@ -122,6 +130,7 @@ def _permanently_delete_user(db: Session, user: User) -> None:
     except Exception:
         pass
     db.query(ChatMessage).filter(ChatMessage.user_id == user_id).delete(synchronize_session=False)
+    db.query(Notification).filter(Notification.user_id == user_id).delete(synchronize_session=False)
     db.query(MindMemory).filter(MindMemory.user_id == user_id).delete(synchronize_session=False)
     db.query(PostAnalytics).filter(PostAnalytics.user_id == user_id).delete(synchronize_session=False)
     db.query(PlaybookRule).filter(PlaybookRule.user_id == user_id).delete(synchronize_session=False)

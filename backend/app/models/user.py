@@ -147,6 +147,8 @@ class PostAnalytics(Base):
     day = Column(String, nullable=False, default="Today")
     post_url = Column(String, nullable=True)
     note = Column(Text, nullable=True)
+    likes = Column(BigInteger, nullable=True)
+    comments = Column(BigInteger, nullable=True)
     review_email_sent_at = Column(BigInteger, nullable=True)
     created_at = Column(BigInteger, nullable=False, default=lambda: int(time.time() * 1000))
 
@@ -171,4 +173,22 @@ class PlaybookRule(Base):
     @classmethod
     def new_id(cls) -> str:
         return f"rule_{uuid.uuid4().hex[:8]}"
+
+
+class Notification(Base):
+    __tablename__ = "notifications"
+
+    id = Column(String, primary_key=True, index=True)
+    user_id = Column(String, nullable=False, index=True)
+    kind = Column(String, nullable=False, default="info")  # "video_review" | "engagement" | "security_login" | "info"
+    title = Column(String, nullable=False)
+    body = Column(Text, nullable=False, default="")
+    href = Column(String, nullable=True)
+    dedupe_key = Column(String, nullable=True, index=True)
+    read_at = Column(BigInteger, nullable=True)
+    created_at = Column(BigInteger, nullable=False, default=lambda: int(time.time() * 1000))
+
+    @classmethod
+    def new_id(cls) -> str:
+        return f"ntf_{uuid.uuid4().hex[:10]}"
 

@@ -28,7 +28,14 @@ from .. import storage
 from ..config import DATA_DIR
 from ..db import SessionLocal
 from ..models.user import PostAnalytics, User
-from . import analytics as analytics_service, email as email_service, gemini, playbook, youtube
+from . import (
+    analytics as analytics_service,
+    email as email_service,
+    gemini,
+    notifications as notifications_service,
+    playbook,
+    youtube,
+)
 
 logger = logging.getLogger("encore.review_mailer")
 
@@ -330,6 +337,23 @@ def check_and_send_due_reviews(target_user_id: Optional[str] = None) -> int:
                         suggestions=suggestions,
                     )
                     if delivered:
+                        verdict_label = {"hit": "Hit", "mid": "Mid", "flop": "Flop"}.get(
+                            verdict.lower(), verdict.title()
+                        )
+                        notif_body = (
+                            f"{views:,} views · {likes:,} likes · {comments:,} comments "
+                            f"(median {median_views:,}) after {window_hours}h."
+                        )
+                        if suggestions:
+                            notif_body += f" Tip: {suggestions[0]}"
+                        notifications_service.create_notification(
+                            user_id,
+                            kind="video_review",
+                            title=f'{window_hours}h review: "{title}" landed as {verdict_label}',
+                            body=notif_body,
+                            href="/analytics",
+                            dedupe_key=f"review:{user_id}:{pid}",
+                        )
                         with _LOCK:
                             sent_map = _load_sent()
                             sent_map[key] = now_ms

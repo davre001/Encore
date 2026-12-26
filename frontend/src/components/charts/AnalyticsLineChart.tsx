@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { ArrowDown, ArrowUp } from 'lucide-react';
+import { ArrowDown, ArrowUp, Minus } from 'lucide-react';
 import { Line, LineChart, XAxis, YAxis } from 'recharts';
 import { Badge } from '@/components/ui/badge-2';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
@@ -27,11 +27,15 @@ type Point = {
   hitRate: number;
 };
 
+type DeltaDirection = 'up' | 'down' | 'flat';
+
 type MetricDef = {
   key: MetricKey;
   label: string;
   value: number;
-  previousValue: number;
+  baselineLabel: string;
+  pct: number;
+  direction: DeltaDirection;
   format: (val: number) => string;
 };
 
@@ -166,18 +170,36 @@ function summarize(list: AnalyticsPostItem[]) {
   const views = list.reduce((sum, p) => sum + p.views, 0);
   const uploads = list.length;
   const likes = list.reduce((sum, p) => sum + (p.likes ?? 0), 0);
-  const concluded = list.filter((p) => p.verdict !== 'pending');
-  const hits = concluded.filter((p) => p.verdict === 'hit').length;
-  const hitRate = concluded.length > 0 ? Math.round((hits / concluded.length) * 100) : 0;
-  return { views, uploads, likes, hitRate };
+  const concludedList = list.filter((p) => p.verdict !== 'pending');
+  const concluded = concludedList.length;
+  const hits = concludedList.filter((p) => p.verdict === 'hit').length;
+  const hitRate = concluded > 0 ? Math.round((hits / concluded) * 100) : 0;
+  return { views, uploads, likes, hitRate, concluded };
 }
 
-function calcDelta(current: number, previous: number): { pct: number; isPositive: boolean } {
-  if (previous <= 0) {
-    return { pct: current > 0 ? 100 : 0, isPositive: current >= 0 };
+function computeDelta(
+  key: MetricKey,
+  compareCurrent: number,
+  baseline: number,
+): { pct: number; direction: DeltaDirection } {
+  if (key === 'hitRate') {
+    const diff = compareCurrent - baseline;
+    const direction: DeltaDirection = diff > 0.05 ? 'up' : diff < -0.05 ? 'down' : 'flat';
+    return { pct: Math.abs(diff), direction };
   }
-  const change = ((current - previous) / previous) * 100;
-  return { pct: Math.abs(change), isPositive: change >= 0 };
+  if (baseline > 0) {
+    const change = ((compareCurrent - baseline) / baseline) * 100;
+    const direction: DeltaDirection = change > 0.05 ? 'up' : change < -0.05 ? 'down' : 'flat';
+    return { pct: Math.abs(change), direction };
+  }
+  return {
+    pct: compareCurrent > 0 ? 100 : 0,
+    direction: compareCurrent > 0 ? 'up' : 'flat',
+  };
+}
+
+function formatBaselineAvg(val: number, format: (v: number) => string): string {
+  return val >= 1 ? format(Math.round(val)) : val.toFixed(1);
 }
 
 type TooltipProps = {
@@ -238,39 +260,125 @@ export default function AnalyticsLineChart({
       const ts = p.publishedAt ?? 0;
       return ts >= prevStart && ts < curStart;
     });
+    const olderPosts = posts.filter((p) => {
+      const ts = p.publishedAt ?? 0;
+      return ts > 0 && ts < curStart;
+    });
 
     const cur = summarize(currentPosts);
     const prev = summarize(previousPosts);
+    const olderSummary = summarize(olderPosts);
+    const earliestOlder =
+      olderPosts.length > 0
+        ? olderPosts.reduce(
+            (minTs, p) => Math.min(minTs, p.publishedAt ?? minTs),
+            olderPosts[0].publishedAt ?? curStart,
+          )
+        : curStart;
+    const elapsedPeriods = Math.max(1, (curStart - earliestOlder) / windowMs);
+
+    const sortedCurrent = [...currentPosts].sort(
+      (a, b) => (a.publishedAt ?? 0) - (b.publishedAt ?? 0),
+    );
+    const splitIdx = Math.floor(sortedCurrent.length / 2);
+    const earlierSummary =
+      sortedCurrent.length >= 2 ? summarize(sortedCurrent.slice(0, splitIdx)) : null;
+    const recentSummary =
+      sortedCurrent.length >= 2 ? summarize(sortedCurrent.slice(splitIdx)) : null;
+
+    const buildMetric = (
+      key: MetricKey,
+      label: string,
+      format: (val: number) => string,
+    ): MetricDef => {
+      const value = cur[key];
+
+      // Tier 1: Immediately prior period
+      const hasPrevBaseline = key === 'hitRate' ? prev.concluded > 0 : prev[key] > 0;
+      if (previousPosts.length > 0 && hasPrevBaseline) {
+        const baseline = prev[key];
+        const { pct, direction } = computeDelta(key, value, baseline);
+        return {
+          key,
+          label,
+          value,
+          baselineLabel: `from ${format(baseline)}`,
+          pct,
+          direction,
+          format,
+        };
+      }
+
+      // Tier 2: Historical per-period average
+      if (olderPosts.length > 0) {
+        if (key === 'hitRate' && olderSummary.concluded > 0) {
+          const baseline = olderSummary.hitRate;
+          const { pct, direction } = computeDelta(key, value, baseline);
+          return {
+            key,
+            label,
+            value,
+            baselineLabel: `from ${format(baseline)} avg`,
+            pct,
+            direction,
+            format,
+          };
+        }
+        if (key !== 'hitRate') {
+          const avg = olderSummary[key] / elapsedPeriods;
+          if (avg > 0) {
+            const { pct, direction } = computeDelta(key, value, avg);
+            return {
+              key,
+              label,
+              value,
+              baselineLabel: `from ${formatBaselineAvg(avg, format)} avg`,
+              pct,
+              direction,
+              format,
+            };
+          }
+        }
+      }
+
+      // Tier 3: Earlier vs recent half within the selected range
+      if (earlierSummary && recentSummary) {
+        const earlierVal = earlierSummary[key];
+        const recentVal = recentSummary[key];
+        const hasHalfBaseline =
+          key === 'hitRate' ? earlierSummary.concluded > 0 : earlierVal > 0;
+        if (hasHalfBaseline) {
+          const { pct, direction } = computeDelta(key, recentVal, earlierVal);
+          return {
+            key,
+            label,
+            value,
+            baselineLabel: `from ${format(earlierVal)} earlier`,
+            pct,
+            direction,
+            format,
+          };
+        }
+      }
+
+      // Tier 4: Fallback when no baseline exists yet
+      const { pct, direction } = computeDelta(key, value, 0);
+      return {
+        key,
+        label,
+        value,
+        baselineLabel: 'from 0',
+        pct,
+        direction,
+        format,
+      };
+    };
 
     const defs: MetricDef[] = [
-      {
-        key: 'views',
-        label: 'Views',
-        value: cur.views,
-        previousValue: prev.views,
-        format: (val) => Math.round(val).toLocaleString(),
-      },
-      {
-        key: 'uploads',
-        label: 'Uploads',
-        value: cur.uploads,
-        previousValue: prev.uploads,
-        format: (val) => Math.round(val).toLocaleString(),
-      },
-      {
-        key: 'likes',
-        label: 'Likes',
-        value: cur.likes,
-        previousValue: prev.likes,
-        format: (val) => Math.round(val).toLocaleString(),
-      },
-      {
-        key: 'hitRate',
-        label: 'Hit Rate',
-        value: cur.hitRate,
-        previousValue: prev.hitRate,
-        format: (val) => `${Math.round(val)}%`,
-      },
+      buildMetric('views', 'Views', (val) => Math.round(val).toLocaleString()),
+      buildMetric('uploads', 'Uploads', (val) => Math.round(val).toLocaleString()),
+      buildMetric('likes', 'Likes', (val) => Math.round(val).toLocaleString()),
+      buildMetric('hitRate', 'Hit Rate', (val) => `${Math.round(val)}%`),
     ];
 
     return {
@@ -287,7 +395,12 @@ export default function AnalyticsLineChart({
       <CardHeader className="p-0">
         <div className="grid w-full grow @2xl:grid-cols-2 @3xl:grid-cols-4">
           {metrics.map((metric) => {
-            const { pct, isPositive } = calcDelta(metric.value, metric.previousValue);
+            const badgeVariant =
+              metric.direction === 'up'
+                ? 'success'
+                : metric.direction === 'down'
+                  ? 'destructive'
+                  : 'secondary';
 
             return (
               <button
@@ -301,16 +414,22 @@ export default function AnalyticsLineChart({
               >
                 <div className="mb-2 flex items-center justify-between gap-2">
                   <span className="text-sm text-muted-foreground">{metric.label}</span>
-                  <Badge variant={isPositive ? 'success' : 'destructive'} appearance="outline">
-                    {isPositive ? <ArrowUp className="size-3" /> : <ArrowDown className="size-3" />}
-                    {pct.toFixed(1)}%
+                  <Badge variant={badgeVariant} appearance="outline">
+                    {metric.direction === 'up' ? (
+                      <ArrowUp className="size-3" />
+                    ) : metric.direction === 'down' ? (
+                      <ArrowDown className="size-3" />
+                    ) : (
+                      <Minus className="size-3" />
+                    )}
+                    {metric.direction === 'flat' ? '0.0%' : `${metric.pct.toFixed(1)}%`}
                   </Badge>
                 </div>
                 <div className="text-2xl font-bold tabular-nums">
                   {metric.format(metric.value)}
                 </div>
                 <div className="mt-1 text-xs text-muted-foreground">
-                  from {metric.format(metric.previousValue)}
+                  {metric.baselineLabel}
                 </div>
               </button>
             );

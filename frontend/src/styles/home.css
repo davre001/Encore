@@ -175,6 +175,11 @@
   color: var(--flop);
 }
 
+.trend--flat {
+  background: color-mix(in srgb, var(--paper) 10%, transparent);
+  color: var(--mute);
+}
+
 /* ---- nested wells ---- */
 
 .well {

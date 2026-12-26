@@ -74,9 +74,11 @@ export function prefetchAnalytics(userId?: string | null): void {
 export function loadAnalytics(
   userId: string | null | undefined,
   onData: (data: AnalyticsData) => void,
+  options?: { pollIntervalMs?: number },
 ): () => void {
   let cancelled = false;
   let timerId: number | null = null;
+  let pollId: number | null = null;
 
   const cached = readCachedAnalytics(userId);
   if (cached) onData(cached);
@@ -102,8 +104,33 @@ export function loadAnalytics(
   };
   attemptLoad(0, true);
 
+  const pollIntervalMs = options?.pollIntervalMs ?? 0;
+  const onFocus = () => {
+    if (!cancelled) attemptLoad(0, true);
+  };
+  const onVisibility = () => {
+    if (!cancelled && document.visibilityState === "visible") {
+      attemptLoad(0, true);
+    }
+  };
+
+  if (pollIntervalMs > 0) {
+    pollId = window.setInterval(() => {
+      if (!cancelled && document.visibilityState === "visible") {
+        attemptLoad(0, true);
+      }
+    }, pollIntervalMs);
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+  }
+
   return () => {
     cancelled = true;
     if (timerId !== null) window.clearTimeout(timerId);
+    if (pollId !== null) window.clearInterval(pollId);
+    if (pollIntervalMs > 0) {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    }
   };
 }

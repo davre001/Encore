@@ -2,9 +2,27 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { Check, ChevronDown, ChevronUp, CircleAlert, Clock, Compass, Film, Minus, TrendingUp } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  ChevronUp,
+  CircleAlert,
+  Clock,
+  Compass,
+  Film,
+  Minus,
+  TrendingDown,
+  TrendingUp,
+} from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { loadAnalytics, readCachedAnalytics } from "@/lib/analyticsCache";
+import {
+  computeCountDelta,
+  computeHitRateDelta,
+  computeMedianDelta,
+  formatDeltaPct,
+  type DeltaResult,
+} from "@/lib/analyticsDeltas";
 import InteractiveWalkthrough, { walkthroughStorageKey } from "@/components/InteractiveWalkthrough";
 import SeasonalSnowfall from "@/components/SeasonalSnowfall";
 import AnalyticsBarChart from "@/components/charts/AnalyticsBarChart";
@@ -124,7 +142,9 @@ export default function Home() {
       .catch(() => {});
 
     // Last good numbers show instantly, then a retrying fetch refreshes them.
-    const cancelAnalytics = loadAnalytics(user?.id, setAnalytics);
+    const cancelAnalytics = loadAnalytics(user?.id, setAnalytics, {
+      pollIntervalMs: 30_000,
+    });
 
     return () => {
       cancelAnalytics();
@@ -147,35 +167,87 @@ export default function Home() {
   const hello = useMemo(() => greeting(now), [now]);
   const wave = useMemo(() => greetingEmoji(now), [now]);
 
-  const weekCutoff = now.getTime() - 7 * 24 * 60 * 60 * 1000;
-  const weeklyPosts = useMemo(
-    () => posts.filter((post) => (post.publishedAt ?? 0) >= weekCutoff),
-    [posts, weekCutoff],
-  );
+  const nowMs = now.getTime();
 
   const best = posts.length > 0
     ? posts.reduce((top, post) => (post.views > top.views ? post : top), posts[0])
     : null;
 
-  const aboveMedian = summary.median > 0
-    ? weeklyPosts.filter((post) => post.views >= summary.median).length
-    : 0;
-  const aboveShare = weeklyPosts.length > 0 ? Math.round((aboveMedian / weeklyPosts.length) * 100) : 0;
+  const weeklyStats = useMemo(() => {
+    const weekCutoff = nowMs - 7 * 24 * 60 * 60 * 1000;
+    const weeklyPosts = posts.filter((p) => (p.publishedAt ?? 0) >= weekCutoff);
+    const hits = weeklyPosts.filter((p) => p.verdict === "hit").length;
+    const views = weeklyPosts.reduce((sum, p) => sum + p.views, 0);
+    let median = summary.median;
+    if (weeklyPosts.length > 0) {
+      const sorted = weeklyPosts.map((p) => p.views).sort((a, b) => a - b);
+      const mid = Math.floor(sorted.length / 2);
+      median =
+        sorted.length % 2 === 1
+          ? Math.round(sorted[mid])
+          : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
+    }
+    return { count: weeklyPosts.length, hits, views, median };
+  }, [posts, nowMs, summary.median]);
+
+  const viewsDelta = useMemo(
+    () =>
+      computeCountDelta(
+        posts.map((p) => ({ ts: p.publishedAt ?? 0, value: p.views })),
+        7,
+        nowMs,
+      ),
+    [posts, nowMs],
+  );
+  const hitRateDelta = useMemo(
+    () => computeHitRateDelta(posts, 7, nowMs),
+    [posts, nowMs],
+  );
+  const medianDelta = useMemo(
+    () => computeMedianDelta(posts, 7, nowMs),
+    [posts, nowMs],
+  );
+  const tapesDelta = useMemo(
+    () =>
+      computeCountDelta(
+        projects.map((p) => ({ ts: p.updatedAt ?? 0, value: 1 })),
+        7,
+        nowMs,
+      ),
+    [projects, nowMs],
+  );
+
+  const renderTrendPill = (delta: DeltaResult) => {
+    const Icon =
+      delta.direction === "up"
+        ? TrendingUp
+        : delta.direction === "down"
+          ? TrendingDown
+          : Minus;
+    return (
+      <span className={`trend trend--${delta.direction}`}>
+        <Icon aria-hidden="true" /> {formatDeltaPct(delta)}
+      </span>
+    );
+  };
 
   const cards = [
     {
       label: "Total views",
       value: summary.totalViews,
       suffix: "",
-      delta: { dir: null, text: `${summary.posts} posts tracked` },
+      delta: {
+        dir: viewsDelta.direction,
+        text: `${formatDeltaPct(viewsDelta)} · ${summary.posts} posts tracked`,
+      },
     },
     {
       label: "Hit rate",
       value: Math.round(summary.hitRate * 100),
       suffix: "%",
       delta: {
-        dir: summary.hitRate >= 0.5 ? "up" : "down",
-        text: `${summary.hits} hits · ${summary.flops} flops`,
+        dir: hitRateDelta.direction,
+        text: `${formatDeltaPct(hitRateDelta)} · ${summary.hits} hits · ${summary.flops} flops`,
       },
     },
     {
@@ -184,19 +256,22 @@ export default function Home() {
       suffix: "",
       delta: best && summary.median > 0
         ? {
-            dir: "up",
-            text: `Best ran ${(best.views / summary.median).toFixed(1)}× median`,
+            dir: medianDelta.direction,
+            text: `${formatDeltaPct(medianDelta)} · Best ran ${(best.views / summary.median).toFixed(1)}× median`,
           }
         : {
-            dir: null,
-            text: "Based on real posts",
+            dir: medianDelta.direction,
+            text: `${formatDeltaPct(medianDelta)} · Based on real posts`,
           },
     },
     {
       label: "Tapes",
       value: projects.length,
       suffix: "",
-      delta: { dir: null, text: "In history" },
+      delta: {
+        dir: tapesDelta.direction,
+        text: `${formatDeltaPct(tapesDelta)} · In history`,
+      },
     },
   ];
 
@@ -209,9 +284,11 @@ export default function Home() {
             {hello}, {firstName} {wave}
           </h1>
           <p>
-            {summary.posts > 0
-              ? `${summary.hits} hits this week · median ${summary.median.toLocaleString()} views. Open a tape or pick up a leftover.`
-              : "No published posts yet. Drop a long take in the editor to start creating cuts."}
+            {summary.posts === 0
+              ? "No published posts yet. Drop a long take in the editor to start creating cuts."
+              : weeklyStats.count > 0
+                ? `${weeklyStats.hits} ${weeklyStats.hits === 1 ? "hit" : "hits"} this week · ${weeklyStats.views.toLocaleString()} views (${formatDeltaPct(viewsDelta)}) · median ${weeklyStats.median.toLocaleString()} views. Open a tape or pick up a leftover.`
+                : `0 hits this week · median ${summary.median.toLocaleString()} views overall. Open a tape or pick up a leftover.`}
           </p>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", flexWrap: "wrap" }}>
@@ -246,6 +323,7 @@ export default function Home() {
                 {card.delta.dir === "down" ? (
                   <ChevronDown aria-hidden="true" />
                 ) : null}
+                {card.delta.dir === "flat" ? <Minus aria-hidden="true" /> : null}
                 <span>{card.delta.text}</span>
               </div>
             </StaggerItem>
@@ -262,11 +340,7 @@ export default function Home() {
             description="YouTube views from the last 7 days, against your median."
             height={270}
             className="h-full"
-            headerAction={
-              <span className="trend trend--up">
-                <TrendingUp aria-hidden="true" /> {aboveShare}%
-              </span>
-            }
+            headerAction={renderTrendPill(viewsDelta)}
           />
         </div>
 
@@ -275,10 +349,7 @@ export default function Home() {
             <div className="panel__heading">
               <div className="panel__titlerow">
                 <h2 className="panel__title">Verdict split</h2>
-                <span className="trend trend--up">
-                  <TrendingUp aria-hidden="true" />{" "}
-                  {Math.round(summary.hitRate * 100)}%
-                </span>
+                {renderTrendPill(hitRateDelta)}
               </div>
               <p className="panel__sub">
                 Hits, mids, and flops across the week.

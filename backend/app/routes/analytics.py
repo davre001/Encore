@@ -22,7 +22,13 @@ from ..models.schemas import (
 )
 from ..models.user import PostAnalytics, PlaybookRule, Project, User
 from ..db import SessionLocal
-from ..services import analytics as analytics_service, gemini, playbook, youtube
+from ..services import (
+    analytics as analytics_service,
+    gemini,
+    notifications as notifications_service,
+    playbook,
+    youtube,
+)
 
 router = APIRouter()
 
@@ -40,7 +46,7 @@ def _format_day(ts_ms: Optional[int], fallback: Optional[str] = None) -> str:
 
 
 _ANALYTICS_CACHE: dict[str, tuple[float, AnalyticsDataResponse]] = {}
-_ANALYTICS_CACHE_TTL_S = 60.0
+_ANALYTICS_CACHE_TTL_S = 30.0
 _ANALYTICS_LOCK = threading.Lock()
 _ANALYTICS_REFRESHING: set[str] = set()
 
@@ -130,8 +136,37 @@ def _compute_analytics(
         for row in post_rows:
             yt = live_yt.get(row.post_id) if row.post_id else None
             published_at = (yt.get("publishedAt") if yt else None) or row.created_at
+            old_views = row.views
+            old_likes = row.likes
+            old_comments = row.comments
             new_views = int(yt["views"]) if yt else int(row.views or 0)
+            new_likes = int(yt.get("likes", 0)) if yt else int(row.likes or 0)
+            new_comments = int(yt.get("comments", 0)) if yt else int(row.comments or 0)
             is_too_early = analytics_service.too_early(published_at, now_ms, min_age_ms=review_window_ms)
+
+            if fetch_live_yt and yt and user_id and row.post_id:
+                if notifications_service.record_engagement_deltas(
+                    db,
+                    user_id=user_id,
+                    post_id=row.post_id,
+                    title=(yt.get("title") if yt else None) or row.title,
+                    old_views=old_views,
+                    new_views=new_views,
+                    old_likes=old_likes,
+                    new_likes=new_likes,
+                    old_comments=old_comments,
+                    new_comments=new_comments,
+                ):
+                    dirty = True
+                if (
+                    row.views != new_views
+                    or row.likes != new_likes
+                    or row.comments != new_comments
+                ):
+                    row.views = new_views
+                    row.likes = new_likes
+                    row.comments = new_comments
+                    dirty = True
 
             if is_too_early:
                 verdict_for_row: Optional[str] = None
@@ -151,6 +186,28 @@ def _compute_analytics(
                     row.verdict = verdict_for_row
                     row.note = check["note"]
                     dirty = True
+                if (
+                    user_id
+                    and row.post_id
+                    and verdict_for_row in ("hit", "mid", "flop")
+                    and published_at
+                    and (now_ms - int(published_at)) <= 7 * 24 * 3_600_000
+                ):
+                    verdict_label = {"hit": "Hit", "mid": "Mid", "flop": "Flop"}[verdict_for_row]
+                    display_title = (yt.get("title") if yt else None) or row.title or "Your Short"
+                    if notifications_service.create_notification(
+                        user_id,
+                        kind="video_review",
+                        title=f'{review_hours}h review: "{display_title}" landed as {verdict_label}',
+                        body=(
+                            f"{new_views:,} views · {new_likes:,} likes · {new_comments:,} comments "
+                            f"(median {user_median:,}) after {review_hours}h."
+                        ),
+                        href="/analytics",
+                        dedupe_key=f"review:{user_id}:{row.post_id}",
+                        db=db,
+                    ):
+                        dirty = True
 
             if yt and yt.get("publishedAt"):
                 formatted_day = _format_day(yt["publishedAt"])

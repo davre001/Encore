@@ -136,8 +136,10 @@ export const DesktopSidebar = ({
         onMouseEnter?.(e);
       }}
       onMouseLeave={(e) => {
-        setOpen(false);
         onMouseLeave?.(e);
+        if (!e.defaultPrevented) {
+          setOpen(false);
+        }
       }}
       {...props}
     >
@@ -230,7 +232,7 @@ export const SidebarLink = ({
           opacity: animate ? (open ? 1 : 0) : 1,
         }}
         transition={{ duration: 0.16, ease: "easeOut" }}
-        className="!m-0 inline-block whitespace-pre !p-0 text-sm transition duration-150 group-hover/sidebar:translate-x-0.5"
+        className="!m-0 relative z-[1] inline-block whitespace-pre !p-0 text-sm transition duration-150 group-hover/sidebar:translate-x-0.5"
       >
         {link.label}
       </motion.span>

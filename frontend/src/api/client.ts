@@ -14,6 +14,7 @@ import type {
   MindMemory,
   MindTransport,
   Moment,
+  NotificationsResponse,
   PlaybookRow,
   PostCheck,
   ProjectState,
@@ -1127,4 +1128,56 @@ export async function getMindStatus(): Promise<{
 }> {
   const res = await fetch(`${API}/mind/status`, { headers: userHeaders() });
   return handleResponse<any>(res);
+}
+
+// ---------------------------------------------------------------------------
+// In-app Notifications
+// ---------------------------------------------------------------------------
+
+export async function getNotifications(): Promise<NotificationsResponse> {
+  const res = await fetch(`${API}/notifications`, {
+    credentials: "include",
+    headers: userHeaders(),
+  });
+  return handleResponse<NotificationsResponse>(res);
+}
+
+export async function markNotificationRead(
+  notificationId: string,
+): Promise<{ ok: boolean; unreadCount: number }> {
+  const res = await fetch(
+    `${API}/notifications/${encodeURIComponent(notificationId)}/read`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: userHeaders(),
+    },
+  );
+  return handleResponse<{ ok: boolean; unreadCount: number }>(res);
+}
+
+export async function markAllNotificationsRead(): Promise<{
+  ok: boolean;
+  unreadCount: number;
+}> {
+  const res = await fetch(`${API}/notifications/read-all`, {
+    method: "POST",
+    credentials: "include",
+    headers: userHeaders(),
+  });
+  return handleResponse<{ ok: boolean; unreadCount: number }>(res);
+}
+
+export async function deleteNotification(
+  notificationId: string,
+): Promise<{ ok: boolean; unreadCount: number }> {
+  const res = await fetch(
+    `${API}/notifications/${encodeURIComponent(notificationId)}`,
+    {
+      method: "DELETE",
+      credentials: "include",
+      headers: userHeaders(),
+    },
+  );
+  return handleResponse<{ ok: boolean; unreadCount: number }>(res);
 }

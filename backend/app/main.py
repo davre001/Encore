@@ -29,6 +29,7 @@ from .routes import (
     messages,
     mind,
     moments,
+    notifications,
     posts,
     projects,
     settings,
@@ -122,3 +123,4 @@ app.include_router(settings.router, prefix="/api/settings", tags=["settings"])
 app.include_router(youtube.router, prefix="/api/youtube", tags=["youtube"])
 app.include_router(analytics.router, prefix="/api/analytics", tags=["analytics"])
 app.include_router(mind.router, prefix="/api/mind", tags=["mind"])
+app.include_router(notifications.router, prefix="/api/notifications", tags=["notifications"])
