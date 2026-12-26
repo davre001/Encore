@@ -1,7 +1,7 @@
 .landing {
   position: relative;
   background-color: #050304;
-  color: #f5f5f4;
+  color: #ffffff;
 }
 
 .landing--agent {
@@ -27,35 +27,14 @@
   }
 }
 
-.landing-nav {
-  display: flex;
-  align-items: center;
-  gap: 1.75rem;
-}
-
-.landing-nav a {
-  font-family: var(--font-sans);
-  font-size: 0.85rem;
-  font-weight: 500;
-  letter-spacing: -0.01em;
-  color: rgba(244, 244, 245, 0.72);
-  white-space: nowrap;
-  transition: color 0.18s ease;
-}
-
-.landing-nav a:hover,
-.landing-nav a:focus-visible {
-  color: #ffffff;
-}
-
-/* Hero typography: natural-proportion Inter, never stretched */
+/* Hero typography: natural-proportion Inter, pure white, never stretched */
 .landing-hero__eyebrow {
   font-family: var(--font-sans);
   font-size: 0.72rem;
   font-weight: 600;
   letter-spacing: 0.12em;
   text-transform: uppercase;
-  color: rgba(253, 230, 168, 0.85);
+  color: rgba(255, 255, 255, 0.65);
 }
 
 .landing-hero__title {
@@ -74,93 +53,12 @@
 
 .landing-hero__lede {
   font-family: var(--font-sans);
-  font-size: clamp(1rem, 1.35vw, 1.15rem);
-  font-weight: 400;
+  font-size: clamp(0.92rem, 1.15vw, 1.02rem);
+  font-weight: 300;
   line-height: 1.55;
   letter-spacing: -0.01em;
   text-wrap: pretty;
-  color: rgba(228, 228, 231, 0.82);
-}
-
-/* Subtle cinema dot/grid backdrop for story sections */
-.landing-grid-bg {
-  background-image:
-    radial-gradient(rgba(255, 255, 255, 0.08) 1px, transparent 1px),
-    linear-gradient(180deg, rgba(180, 83, 9, 0.08) 0%, rgba(5, 3, 4, 0) 45%);
-  background-size: 28px 28px, 100% 100%;
-  background-position: 0 0, 0 0;
-}
-
-/* Pure black blurred glass surface helper */
-.landing-glass {
-  background: rgba(0, 0, 0, 0.7);
-  backdrop-filter: blur(24px) saturate(150%);
-  -webkit-backdrop-filter: blur(24px) saturate(150%);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-}
-
-/* Animated AI scan beam sweeping across video previews */
-.landing-scanline {
-  position: absolute;
-  inset-inline: 0;
-  height: 2px;
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    rgba(245, 158, 11, 0.9) 50%,
-    transparent 100%
-  );
-  box-shadow: 0 0 18px rgba(245, 158, 11, 0.6);
-  animation: landing-scan-sweep 3.2s ease-in-out infinite;
-  pointer-events: none;
-}
-
-@keyframes landing-scan-sweep {
-  0% {
-    top: 8%;
-    opacity: 0;
-  }
-  12% {
-    opacity: 1;
-  }
-  88% {
-    opacity: 1;
-  }
-  100% {
-    top: 92%;
-    opacity: 0;
-  }
-}
-
-/* Animated audio equalizer bars */
-.landing-eq-bar {
-  transform-origin: bottom center;
-  animation: landing-eq-pulse 1.3s ease-in-out infinite alternate;
-}
-
-@keyframes landing-eq-pulse {
-  0% {
-    transform: scaleY(0.28);
-  }
-  100% {
-    transform: scaleY(1);
-  }
-}
-
-/* Subtle timeline beat-cut pulse ring */
-.landing-cut-pulse {
-  animation: landing-cut-beat 2.2s ease-out infinite;
-}
-
-@keyframes landing-cut-beat {
-  0% {
-    transform: scale(0.9);
-    opacity: 0.9;
-  }
-  100% {
-    transform: scale(1.65);
-    opacity: 0;
-  }
+  color: rgba(255, 255, 255, 0.8);
 }
 
 /* Shared entrance animation */
@@ -296,9 +194,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .landing-scanline,
-  .landing-eq-bar,
-  .landing-cut-pulse,
   .chat-beam__spin,
   .landing-rise {
     animation: none;
@@ -307,9 +202,5 @@
   .landing-rise {
     opacity: 1;
     transform: none;
-  }
-
-  .landing-scanline {
-    display: none;
   }
 }
