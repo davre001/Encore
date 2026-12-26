@@ -40,7 +40,7 @@ export default function WorkflowRail({ current }: WorkflowRailProps) {
               aria-label={`${step.label}. ${step.hint}${
                 active ? " (current)" : done ? " (done)" : ""
               }`}
-              title={`${step.label} — ${step.hint}`}
+              title={`${step.label}: ${step.hint}`}
             >
               <span className="flow-rail__dot" aria-hidden="true">
                 {active && !reduced ? (

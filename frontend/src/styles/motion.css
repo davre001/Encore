@@ -8,8 +8,7 @@
     transform 0.18s ease,
     opacity 0.18s ease,
     border-color 0.18s ease,
-    background-color 0.18s ease,
-    box-shadow 0.18s ease;
+    background-color 0.18s ease;
 }
 
 .btn:hover,
@@ -22,11 +21,6 @@
 .switch:active,
 .history-menu__dot:active {
   transform: translateY(1px) scale(0.97);
-}
-
-.btn--primary:hover,
-.btn--small:hover {
-  box-shadow: 0 8px 24px color-mix(in srgb, var(--foreground) 16%, transparent);
 }
 
 /*

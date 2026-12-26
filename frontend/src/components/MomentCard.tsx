@@ -76,8 +76,8 @@ export default function MomentCard({ moment, onDecide }: MomentCardProps) {
             transition={{ duration: DUR.fast, ease: EASE }}
           >
             {moment.status === "accepted"
-              ? "Kept — clip ready below"
-              : "Skipped — notebook updated"}
+              ? "Kept, clip ready below"
+              : "Skipped, notebook updated"}
           </motion.p>
         )}
       </AnimatePresence>

@@ -308,6 +308,8 @@ class UserResponse(CamelModel):
 
 class UserProfileUpdate(CamelModel):
     name: Optional[str] = None
+    email: Optional[str] = None
+    picture: Optional[str] = None
     handle: Optional[str] = None
     niche: Optional[str] = None
     bio: Optional[str] = None

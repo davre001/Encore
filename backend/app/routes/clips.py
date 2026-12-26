@@ -64,7 +64,7 @@ async def rewrite_clip(
     source.setdefault("start", record.get("start") or 0)
     source.setdefault("end", record.get("end") or 0)
 
-    copy = captions.build_post_copy(source)
+    copy = captions.build_post_copy(source, user_id=user_id)
     updated = storage.update_clip(
         clip_id,
         {
@@ -174,7 +174,8 @@ async def create_clip(
     copy = (
         captions.build_post_copy(
             {"label": body.label or body.title or "Moment",
-             "start": body.start, "end": body.end}
+             "start": body.start, "end": body.end},
+            user_id=user_id,
         )
         if need_copy
         else {}

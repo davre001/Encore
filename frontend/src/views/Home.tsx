@@ -6,6 +6,7 @@ import { Check, ChevronDown, ChevronUp, CircleAlert, Clock, Compass, Film, Minus
 import { useAuth } from "@/context/AuthContext";
 import { loadAnalytics, readCachedAnalytics } from "@/lib/analyticsCache";
 import InteractiveWalkthrough, { walkthroughStorageKey } from "@/components/InteractiveWalkthrough";
+import SeasonalSnowfall from "@/components/SeasonalSnowfall";
 import AnalyticsBarChart from "@/components/charts/AnalyticsBarChart";
 import VerdictDonut from "@/components/charts/VerdictDonut";
 import Reveal from "@/components/motion/Reveal";
@@ -201,6 +202,7 @@ export default function Home() {
 
   return (
     <main className="dash">
+      <SeasonalSnowfall active={isHolidaySeason(now)} />
       <Reveal as="header" className="dash__head">
         <div>
           <h1 className="dash__greeting">

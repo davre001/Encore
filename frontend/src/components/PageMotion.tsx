@@ -1,34 +1,40 @@
 "use client";
 
 import { motion } from "motion/react";
+import { usePathname } from "next/navigation";
 import { useRef, type ReactNode } from "react";
+import { useReducedMotionSafe } from "@/components/motion/useReducedMotionSafe";
+import { EASE } from "@/lib/motion";
 
 /*
  * Persists across the remounts `template.tsx` triggers on every navigation.
  * The very first mount of a session (a hard load or refresh) renders content
- * immediately — `initial={false}` skips the enter animation, so nothing is
- * held at `opacity: 0` waiting on hydration. Only client-side route changes
- * after that play the fade, which is where the transition actually reads.
+ * immediately with `initial={false}` so nothing is held at `opacity: 0` waiting
+ * on hydration. Every client-side route change after that plays a smooth
+ * compositor-only enter transition.
  *
- * The flag is read and written ONLY on the client. On the server it would
- * leak across requests (Node keeps module state alive), so a later SSR render
- * would emit the `opacity: 0` enter branch while the fresh client always
- * hydrates from `false` — a mismatch React "won't patch up". Guarding on
- * `window` keeps SSR always settled, so the first client render matches it.
+ * Guarding on `window` keeps SSR always settled so hydration never mismatches.
  */
 let clientMountedOnce = false;
 
 export default function PageMotion({ children }: { children: ReactNode }) {
+  const pathname = usePathname();
+  const reduced = useReducedMotionSafe();
   const animateEnter = useRef(
     typeof window !== "undefined" && clientMountedOnce,
   );
   if (typeof window !== "undefined") clientMountedOnce = true;
 
+  const shouldAnimate = animateEnter.current && !reduced;
+
   return (
     <motion.div
-      initial={animateEnter.current ? { opacity: 0, y: 10 } : false}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
+      key={pathname}
+      initial={shouldAnimate ? { opacity: 0, y: 12, scale: 0.994 } : false}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      transition={
+        reduced ? { duration: 0 } : { duration: 0.28, ease: EASE }
+      }
     >
       {children}
     </motion.div>

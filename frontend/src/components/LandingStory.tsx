@@ -20,7 +20,7 @@ export default function LandingStory() {
         style={{ backgroundColor: "#B45309", color: "#ffffff" }}
       >
         <p className="text-xs font-semibold uppercase tracking-[0.25em] opacity-80 sm:text-sm">
-          01 — The long take
+          01 · The long take
         </p>
 
         <div>
@@ -35,7 +35,7 @@ export default function LandingStory() {
         </div>
 
         <p className="ml-auto max-w-md text-right text-base leading-relaxed opacity-90 sm:text-lg">
-          You shot for an hour. The clip that lands is twelve seconds of it —
+          You shot for an hour. The clip that lands is twelve seconds of it,
           and finding those seconds is the whole job.
         </p>
       </FlowSection>
@@ -47,7 +47,7 @@ export default function LandingStory() {
         style={{ backgroundColor: "#0b0806", color: "#ffffff" }}
       >
         <p className="text-xs font-semibold uppercase tracking-[0.25em] opacity-70 sm:text-sm">
-          02 — The cut
+          02 · The cut
         </p>
 
         <div>
@@ -99,7 +99,7 @@ export default function LandingStory() {
         style={{ backgroundColor: "#ECE3D3", color: "#1a1206" }}
       >
         <p className="text-xs font-semibold uppercase tracking-[0.25em] opacity-60 sm:text-sm">
-          03 — How it works
+          03 · How it works
         </p>
 
         <div>
@@ -116,16 +116,16 @@ export default function LandingStory() {
         <div className="grid grid-cols-1 gap-8 sm:grid-cols-3">
           <div>
             <h3 className="text-sm font-semibold uppercase tracking-[0.15em] text-[#B45309]">
-              01 — Upload
+              01 · Upload
             </h3>
             <p className="mt-3 max-w-xs text-base leading-relaxed opacity-70">
-              Drop a long take — a stream, a vlog, an interview. Encore takes it
+              Drop a long take: a stream, a vlog, an interview. Encore takes it
               from there.
             </p>
           </div>
           <div>
             <h3 className="text-sm font-semibold uppercase tracking-[0.15em] text-[#B45309]">
-              02 — Review
+              02 · Review
             </h3>
             <p className="mt-3 max-w-xs text-base leading-relaxed opacity-70">
               Skim the moments Encore pulled. Keep the ones you like, drop the
@@ -134,7 +134,7 @@ export default function LandingStory() {
           </div>
           <div>
             <h3 className="text-sm font-semibold uppercase tracking-[0.15em] text-[#B45309]">
-              03 — Post
+              03 · Post
             </h3>
             <p className="mt-3 max-w-xs text-base leading-relaxed opacity-70">
               Captioned, tagged, and scheduled. Encore posts, then reports back on
@@ -151,7 +151,7 @@ export default function LandingStory() {
         style={{ backgroundColor: "#4a230f", color: "#ffffff" }}
       >
         <p className="text-xs font-semibold uppercase tracking-[0.25em] opacity-70 sm:text-sm">
-          04 — It remembers
+          04 · It remembers
         </p>
 
         <div>
@@ -203,7 +203,7 @@ export default function LandingStory() {
         style={{ backgroundColor: "#0b0806", color: "#ffffff" }}
       >
         <p className="text-xs font-semibold uppercase tracking-[0.25em] opacity-70 sm:text-sm">
-          05 — Your encore
+          05 · Your encore
         </p>
 
         <div>

@@ -655,8 +655,8 @@ export default function ToolPanel(props: ToolPanelProps) {
                       guess from being read as what the speaker actually said. */}
                   <p className="cut__caption-source">
                     {selectedCaptionTrack.source === "speech"
-                      ? "Timed from the take's speech — each cue turns over where the speaker pauses."
-                      : "Estimated timings — built from the copy, not from the audio."}
+                      ? "Timed from the take's speech. Each cue turns over where the speaker pauses."
+                      : "Estimated timings, built from the copy, not from the audio."}
                   </p>
 
                   <div className="cut__caption-lines">

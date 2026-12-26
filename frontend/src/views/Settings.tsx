@@ -424,7 +424,7 @@ export default function Settings() {
               {rulesStatus === "dirty"
                 ? "Unsaved edits"
                 : rulesStatus === "saved"
-                  ? "Saved — ready to apply"
+                  ? "Saved, ready to apply"
                   : rulesStatus === "applied"
                     ? "Applied to general settings"
                     : "Applied to every new video"}

@@ -284,7 +284,7 @@ export const BarChartInteractive = ({
               key={key}
               type="button"
               data-active={activeTab === key}
-              className="data-[active=true]:bg-muted/50 hover:bg-muted/30 flex flex-1 cursor-pointer flex-col justify-center gap-1 border-t border-border px-6 py-4 text-left transition-colors even:border-l sm:border-t-0 sm:border-l sm:px-7 sm:py-6"
+              className="backdrop-blur-md bg-white/[0.025] hover:bg-white/[0.08] data-[active=true]:bg-white/[0.13] data-[active=true]:shadow-[inset_0_1px_0_rgba(255,255,255,0.24)] flex flex-1 cursor-pointer flex-col justify-center gap-1 border-t border-border px-6 py-4 text-left transition-all even:border-l sm:border-t-0 sm:border-l sm:px-7 sm:py-6"
               onClick={() => setActiveTab(key)}
             >
               <span className="text-muted-foreground text-xs tracking-wider uppercase whitespace-nowrap">

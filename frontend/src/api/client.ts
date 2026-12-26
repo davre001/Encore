@@ -679,11 +679,20 @@ export async function checkPost(postId: string): Promise<PostCheck> {
   return handleResponse<PostCheck>(res);
 }
 
-export async function getYouTubeStatus(): Promise<YouTubeStatus> {
+export async function getYouTubeStatusWithMeta(): Promise<{
+  data: YouTubeStatus;
+  refreshing: boolean;
+}> {
   const res = await fetch(`${API}/youtube/status`, {
     headers: userHeaders(),
   });
-  return handleResponse<YouTubeStatus>(res);
+  const refreshing = res.headers.get("x-youtube-refreshing") === "1";
+  const data = await handleResponse<YouTubeStatus>(res);
+  return { data, refreshing };
+}
+
+export async function getYouTubeStatus(): Promise<YouTubeStatus> {
+  return (await getYouTubeStatusWithMeta()).data;
 }
 
 export async function connectYouTube(): Promise<{ authUrl: string }> {
@@ -883,6 +892,8 @@ export async function syncGoogleUser(input: {
 
 export async function updateProfile(payload: {
   name?: string;
+  email?: string;
+  picture?: string;
   handle?: string;
   niche?: string;
   bio?: string;
@@ -897,6 +908,16 @@ export async function updateProfile(payload: {
     body: JSON.stringify(payload),
   });
   return handleResponse<User>(res);
+}
+
+/** Permanently deactivate and remove the current user account. */
+export async function deactivateAccount(): Promise<{ message: string }> {
+  const res = await fetch(`${API}/auth/account`, {
+    method: "DELETE",
+    credentials: "include",
+    headers: userHeaders(),
+  });
+  return handleResponse<{ message: string }>(res);
 }
 
 /** Request a 6-digit password reset verification code. */

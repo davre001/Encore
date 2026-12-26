@@ -37,7 +37,7 @@ const archivo = Archivo({
 });
 
 export const metadata: Metadata = {
-  title: "Encore — the second take that lands",
+  title: "Encore: the second take that lands",
   description:
     "Upload a long video. Approve the moments. Encore captions, posts, and comes back when a clip flops.",
 };

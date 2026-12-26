@@ -369,7 +369,7 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
             <p className="mt-2 text-sm leading-relaxed text-white/65">
               We sent a 6-digit verification code to{" "}
               <span className="font-medium text-white">{email.trim().toLowerCase()}</span>. Enter
-              it below to continue — it expires in 15 minutes.
+              it below to continue. It expires in 15 minutes.
             </p>
 
             <form className="mt-5 space-y-4" onSubmit={handleVerifyOtp}>

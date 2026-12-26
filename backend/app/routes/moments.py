@@ -78,7 +78,7 @@ def _build_clip(moment: dict, user_id: Optional[str] = None) -> dict:
     if already:
         return already[0]  # idempotent: deciding twice won't duplicate the cut
 
-    copy = captions.build_post_copy(moment)
+    copy = captions.build_post_copy(moment, user_id=user_id)
     clip = Clip(
         id=storage.new_id("clip"),
         moment_id=moment["id"],

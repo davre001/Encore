@@ -89,7 +89,7 @@ const UNPROMPTED_MIND_LINES = new Set([
   "Move the playhead earlier in the selected take segment before trimming right.",
   "Not enough tape left here to cut a clip.",
   "Drag the highlighted edges of the take on the timeline to trim its in and out points.",
-  "That cut is live — recut it to change the hook.",
+  "That cut is live. Recut it to change the hook.",
 ]);
 
 /** Lines the editor used to write on its own, with nobody having typed in Mind.
@@ -935,6 +935,17 @@ export default function Editor() {
     mediaRef.current?.pause();
     setPlaying(false);
     setDraftError(null);
+    if (projectToOpen && projectLoading) {
+      goHome();
+      return;
+    }
+    const isOpenedExistingProject = Boolean(
+      loadedProject.current && loadedProject.current.id === projectIdRef.current,
+    );
+    if (isOpenedExistingProject) {
+      void saveDraftAndLeave();
+      return;
+    }
     setProjectDialog("leave");
   }
 
@@ -956,6 +967,7 @@ export default function Editor() {
       goHome();
     } catch (error) {
       setDraftError(errorText("Couldn't save draft", error));
+      setProjectDialog("leave");
     } finally {
       setDraftBusy(false);
     }
@@ -3372,7 +3384,7 @@ export default function Editor() {
    */
   async function resumeWork() {
     if (!video?.id) {
-      pushMind("There is nothing to resume yet — upload a take first.");
+      pushMind("There is nothing to resume yet. Upload a take first.");
       return;
     }
 
@@ -3430,7 +3442,7 @@ export default function Editor() {
           pushMind(
             `Picked up where it stopped: “${best.title}” is cut and ready${
               drafts.length > 1 ? `, along with ${drafts.length - 1} more` : ""
-            }. Auto approve is off, so nothing published itself — say “post it” when you want it up.`,
+            }. Auto approve is off, so nothing published itself. Say “post it” when you want it up.`,
           );
         }
         return;

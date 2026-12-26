@@ -100,12 +100,21 @@
 
 .interval button {
   border-radius: 999px;
+  background: var(--glass-bg, rgba(255, 255, 255, 0.06));
+  border-color: var(--glass-border, rgba(255, 255, 255, 0.15));
+  color: var(--paper);
+  backdrop-filter: var(--glass-blur, blur(16px) saturate(160%));
+  -webkit-backdrop-filter: var(--glass-blur, blur(16px) saturate(160%));
 }
 
 .interval button.is-on {
-  background: var(--amber);
-  color: var(--primary-foreground);
-  border-color: var(--amber);
+  background: var(
+    --glass-bg-active,
+    linear-gradient(180deg, rgba(255, 255, 255, 0.19) 0%, rgba(255, 255, 255, 0.09) 100%)
+  );
+  color: var(--paper);
+  border-color: var(--glass-border-strong, rgba(255, 255, 255, 0.28));
+  box-shadow: var(--glass-highlight, inset 0 1px 0 rgba(255, 255, 255, 0.3));
 }
 
 .youtube-row {

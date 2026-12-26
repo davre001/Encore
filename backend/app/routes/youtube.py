@@ -1,11 +1,13 @@
 """YouTube channel OAuth connection routes."""
 
 import secrets
+import threading
+import time
 from typing import Optional
 from urllib.parse import urlencode
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import RedirectResponse
 
 from .. import storage
@@ -15,11 +17,18 @@ from ..config import (
     YOUTUBE_CLIENT_SECRET,
     YOUTUBE_REDIRECT_URI,
 )
+from ..db import SessionLocal
 from ..dependencies import get_user_id
 from ..models.schemas import YouTubeConnectResponse, YouTubeStatus
+from ..models.user import User
 from ..services import youtube as youtube_service
 
 router = APIRouter()
+
+_YT_STATUS_TTL_S = 15.0
+_YT_REFRESHED_AT: dict[str, float] = {}
+_YT_LOCK = threading.Lock()
+_YT_REFRESHING: set[str] = set()
 
 SCOPES = [
     "https://www.googleapis.com/auth/youtube.upload",
@@ -49,23 +58,96 @@ def _status(user_id: Optional[str]) -> YouTubeStatus:
     )
 
 
+def _persist_user_channel_meta(
+    user_id: str,
+    subscriber_count: Optional[int],
+    channel_title: Optional[str],
+) -> None:
+    """Keep the User row and analytics cache aligned with live YouTube channel stats."""
+    subs_changed = False
+    try:
+        with SessionLocal() as db:
+            user = db.query(User).filter(User.id == user_id).first()
+            if not user:
+                return
+            dirty = False
+            if subscriber_count is not None and int(user.subscriber_count or 0) != int(subscriber_count):
+                user.subscriber_count = max(0, int(subscriber_count))
+                dirty = True
+                subs_changed = True
+            if channel_title and channel_title.strip() and user.name != channel_title.strip():
+                user.name = channel_title.strip()
+                dirty = True
+            if dirty:
+                db.commit()
+    except Exception:
+        return
+    if subs_changed:
+        try:
+            from . import analytics as analytics_routes
+            for key in [k for k in analytics_routes._ANALYTICS_CACHE if k.startswith(f"{user_id}:")]:
+                analytics_routes._ANALYTICS_CACHE.pop(key, None)
+        except Exception:
+            pass
+
+
+def _sync_channel_stats(user_id: str) -> None:
+    connection = storage.get_youtube_connection(user_id)
+    if not connection or not connection.get("refreshToken"):
+        return
+    stats = youtube_service.channel_stats(user_id)
+    if not stats:
+        return
+    next_title = stats.get("channelTitle") or connection.get("channelTitle")
+    next_subs = stats.get("subscriberCount")
+    storage.save_youtube_connection(
+        user_id,
+        {
+            **connection,
+            "channelId": stats.get("channelId") or connection.get("channelId"),
+            "channelTitle": next_title,
+            "subscriberCount": int(next_subs) if next_subs is not None else connection.get("subscriberCount"),
+        },
+    )
+    _persist_user_channel_meta(
+        user_id,
+        int(next_subs) if next_subs is not None else None,
+        next_title,
+    )
+    _YT_REFRESHED_AT[user_id] = time.monotonic()
+
+
+def _schedule_channel_refresh(user_id: str) -> bool:
+    with _YT_LOCK:
+        if user_id in _YT_REFRESHING:
+            return True
+        _YT_REFRESHING.add(user_id)
+
+    def _worker() -> None:
+        try:
+            _sync_channel_stats(user_id)
+        except Exception:
+            pass
+        finally:
+            with _YT_LOCK:
+                _YT_REFRESHING.discard(user_id)
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return True
+
+
 @router.get("/status", response_model=YouTubeStatus)
-async def youtube_status(
+def youtube_status(
+    response: Response,
     user_id: str = Depends(get_user_id),
 ) -> YouTubeStatus:
+    """Return cached YouTube status instantly and refresh live subscriber count in background."""
     connection = storage.get_youtube_connection(user_id)
-    if connection and connection.get("refreshToken") and connection.get("subscriberCount") is None:
-        stats = youtube_service.channel_stats(user_id)
-        if stats:
-            storage.save_youtube_connection(
-                user_id,
-                {
-                    **connection,
-                    "channelId": stats.get("channelId") or connection.get("channelId"),
-                    "channelTitle": stats.get("channelTitle") or connection.get("channelTitle"),
-                    "subscriberCount": stats.get("subscriberCount", 0),
-                },
-            )
+    if connection and connection.get("refreshToken"):
+        age = time.monotonic() - _YT_REFRESHED_AT.get(user_id, 0.0)
+        if connection.get("subscriberCount") is None or age >= _YT_STATUS_TTL_S:
+            if _schedule_channel_refresh(user_id):
+                response.headers["X-YouTube-Refreshing"] = "1"
     return _status(user_id)
 
 
@@ -161,6 +243,8 @@ async def youtube_callback(
     if subscriber_count is not None:
         conn_payload["subscriberCount"] = subscriber_count
     storage.save_youtube_connection(user_id, conn_payload)
+    _YT_REFRESHED_AT[user_id] = time.monotonic()
+    _persist_user_channel_meta(user_id, subscriber_count, channel_title)
     return RedirectResponse(f"{FRONTEND_ORIGIN}/settings?youtube=connected")
 
 
@@ -168,5 +252,6 @@ async def youtube_callback(
 async def disconnect_youtube(
     user_id: str = Depends(get_user_id),
 ) -> YouTubeStatus:
+    _YT_REFRESHED_AT.pop(user_id, None)
     storage.delete_youtube_connection(user_id)
     return _status(user_id)

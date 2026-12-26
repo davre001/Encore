@@ -142,7 +142,7 @@ export default function ViewsBars({
           transition={{ duration: DUR.base, ease: EASE, delay: 0.1 + index * 0.06 }}
         >
           <title>
-            {bar.title ? `${bar.title} — ` : ""}
+            {bar.title ? `${bar.title}: ` : ""}
             {bar.views.toLocaleString()} views ({bar.day})
           </title>
         </motion.rect>

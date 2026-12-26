@@ -540,7 +540,11 @@ def _ai_lessons_block() -> str:
     )
 
 
-def propose_post_copy(moment: dict, transcript_hint: str = "") -> Optional[dict]:
+def propose_post_copy(
+    moment: dict,
+    transcript_hint: str = "",
+    creator_hint: str = "",
+) -> Optional[dict]:
     label = str(moment.get("label") or "Moment").strip()
     reason = str(moment.get("reason") or "").strip()
     start = float(moment.get("start") or 0)
@@ -570,6 +574,7 @@ def propose_post_copy(moment: dict, transcript_hint: str = "") -> Optional[dict]
         f"Moment label: {label}\n"
         f"Timestamp: {start:.1f}-{end:.1f}s\n"
         f"Why it hits: {reason or 'Strong standalone beat.'}\n"
+        f"{creator_hint or ''}"
         f"{transcript_hint or ''}"
         f"{_ai_lessons_block()}"
     )

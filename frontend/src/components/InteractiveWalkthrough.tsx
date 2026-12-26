@@ -9,6 +9,7 @@ import {
   useState,
   type CSSProperties,
 } from "react";
+import { createPortal } from "react-dom";
 import Link from "next/link";
 import { AnimatePresence, motion } from "motion/react";
 import { ArrowLeft, ArrowRight, Compass, X } from "lucide-react";
@@ -36,7 +37,7 @@ const TOUR_STEPS: TourStep[] = [
     badge: "Performance KPIs",
     title: "Track what lands at a glance",
     description:
-      "Total views, hit rate, median views, and your tape count live here — calibrated to your experience level and subscriber count.",
+      "Total views, hit rate, median views, and your tape count live here, calibrated to your experience level and subscriber count.",
   },
   {
     id: "editor",
@@ -60,7 +61,7 @@ const TOUR_STEPS: TourStep[] = [
     id: "verdict",
     target: "home-verdict",
     badge: "Taste Memory",
-    title: "Encore grades every Short — and remembers",
+    title: "Encore grades every Short and remembers",
     description:
       "Once a Short passes your review window, Encore marks it hit, mid, or flop and folds what worked into your personal playbook.",
   },
@@ -84,7 +85,7 @@ type RectBox = {
 const SPOTLIGHT_PAD = 8;
 const VIEWPORT_MARGIN = 16;
 const POPOVER_GAP = 14;
-const POPOVER_EST_HEIGHT = 250;
+const POPOVER_FALLBACK_HEIGHT = 260;
 
 export interface InteractiveWalkthroughProps {
   open: boolean;
@@ -97,11 +98,17 @@ export default function InteractiveWalkthrough({
   onClose,
 }: InteractiveWalkthroughProps) {
   const reduced = useReducedMotionSafe();
+  const [mounted, setMounted] = useState(false);
   const [stepIndex, setStepIndex] = useState(0);
   const [rect, setRect] = useState<RectBox | null>(null);
   const [vp, setVp] = useState({ width: 1280, height: 800 });
+  const [cardHeight, setCardHeight] = useState(POPOVER_FALLBACK_HEIGHT);
   const dialogRef = useRef<HTMLDivElement>(null);
   const prevFocusRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
 
   const step = TOUR_STEPS[stepIndex] ?? TOUR_STEPS[0];
   const isFirst = stepIndex === 0;
@@ -147,21 +154,43 @@ export default function InteractiveWalkthrough({
     }
   }, [open]);
 
+  // Measure actual rendered dialog height so placement never clips vertically
+  useLayoutEffect(() => {
+    if (!open || !mounted) return;
+    const node = dialogRef.current;
+    if (!node) return;
+    const measureCard = () => {
+      const h = node.getBoundingClientRect().height;
+      if (h > 0) setCardHeight(Math.ceil(h));
+    };
+    measureCard();
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(measureCard);
+      ro.observe(node);
+    }
+    return () => {
+      ro?.disconnect();
+    };
+  }, [open, mounted, step.id]);
+
   // Scroll target into view and observe layout changes
   useLayoutEffect(() => {
-    if (!open) return;
+    if (!open || !mounted) return;
 
     const el = document.querySelector(`[data-tour="${step.target}"]`);
     if (el instanceof HTMLElement) {
       el.scrollIntoView({
         behavior: reduced ? "auto" : "smooth",
         block: "center",
+        inline: "nearest",
       });
     }
 
     measureTarget();
     const rafId = window.requestAnimationFrame(measureTarget);
-    const settleId = window.setTimeout(measureTarget, reduced ? 0 : 280);
+    const settleId1 = window.setTimeout(measureTarget, reduced ? 0 : 300);
+    const settleId2 = window.setTimeout(measureTarget, reduced ? 0 : 600);
 
     let ro: ResizeObserver | null = null;
     if (el && typeof ResizeObserver !== "undefined") {
@@ -171,15 +200,20 @@ export default function InteractiveWalkthrough({
 
     window.addEventListener("resize", measureTarget, { passive: true });
     window.addEventListener("scroll", measureTarget, { passive: true });
+    window.addEventListener("scrollend", measureTarget as EventListener, {
+      passive: true,
+    });
 
     return () => {
       window.cancelAnimationFrame(rafId);
-      window.clearTimeout(settleId);
+      window.clearTimeout(settleId1);
+      window.clearTimeout(settleId2);
       ro?.disconnect();
       window.removeEventListener("resize", measureTarget);
       window.removeEventListener("scroll", measureTarget);
+      window.removeEventListener("scrollend", measureTarget as EventListener);
     };
-  }, [open, step.target, reduced, measureTarget]);
+  }, [open, mounted, step.target, reduced, measureTarget]);
 
   // Keyboard navigation: Escape to skip/close, arrows to step
   useEffect(() => {
@@ -202,11 +236,11 @@ export default function InteractiveWalkthrough({
 
   const cutout = useMemo(() => {
     if (!rect) return null;
-    const left = Math.max(4, rect.left - SPOTLIGHT_PAD);
-    const top = Math.max(4, rect.top - SPOTLIGHT_PAD);
-    const right = Math.min(vp.width - 4, rect.left + rect.width + SPOTLIGHT_PAD);
+    const left = Math.max(6, rect.left - SPOTLIGHT_PAD);
+    const top = Math.max(6, rect.top - SPOTLIGHT_PAD);
+    const right = Math.min(vp.width - 6, rect.left + rect.width + SPOTLIGHT_PAD);
     const bottom = Math.min(
-      vp.height - 4,
+      vp.height - 6,
       rect.top + rect.height + SPOTLIGHT_PAD,
     );
     return {
@@ -221,50 +255,72 @@ export default function InteractiveWalkthrough({
 
   const popoverStyle = useMemo<CSSProperties>(() => {
     const cardWidth = Math.min(380, Math.max(280, vp.width - VIEWPORT_MARGIN * 2));
+    const clampedH = Math.min(cardHeight, Math.max(120, vp.height - VIEWPORT_MARGIN * 2));
+    const maxLeft = Math.max(VIEWPORT_MARGIN, vp.width - cardWidth - VIEWPORT_MARGIN);
+    const maxTop = Math.max(VIEWPORT_MARGIN, vp.height - clampedH - VIEWPORT_MARGIN);
+
+    const clampLeft = (val: number) => Math.max(VIEWPORT_MARGIN, Math.min(maxLeft, val));
+    const clampTop = (val: number) => Math.max(VIEWPORT_MARGIN, Math.min(maxTop, val));
+
     if (!cutout) {
       return {
         position: "fixed",
         width: cardWidth,
-        left: Math.max(VIEWPORT_MARGIN, (vp.width - cardWidth) / 2),
-        top: "50%",
-        transform: "translateY(-50%)",
+        left: clampLeft((vp.width - cardWidth) / 2),
+        top: clampTop((vp.height - clampedH) / 2),
       };
     }
 
-    const desiredLeft = cutout.left + cutout.width / 2 - cardWidth / 2;
-    const left = Math.max(
-      VIEWPORT_MARGIN,
-      Math.min(vp.width - cardWidth - VIEWPORT_MARGIN, desiredLeft),
-    );
+    const centeredLeft = clampLeft(cutout.left + cutout.width / 2 - cardWidth / 2);
+    const centeredTop = clampTop(cutout.top + cutout.height / 2 - clampedH / 2);
 
     const spaceBelow = vp.height - cutout.bottom - VIEWPORT_MARGIN;
-    const spaceAbove = cutout.top - VIEWPORT_MARGIN;
-
-    if (spaceBelow >= POPOVER_EST_HEIGHT + POPOVER_GAP) {
+    if (spaceBelow >= clampedH + POPOVER_GAP) {
       return {
         position: "fixed",
         width: cardWidth,
-        left,
-        top: cutout.bottom + POPOVER_GAP,
+        left: centeredLeft,
+        top: clampTop(cutout.bottom + POPOVER_GAP),
       };
     }
 
-    if (spaceAbove >= POPOVER_EST_HEIGHT + POPOVER_GAP) {
+    const spaceAbove = cutout.top - VIEWPORT_MARGIN;
+    if (spaceAbove >= clampedH + POPOVER_GAP) {
       return {
         position: "fixed",
         width: cardWidth,
-        left,
-        bottom: vp.height - cutout.top + POPOVER_GAP,
+        left: centeredLeft,
+        top: clampTop(cutout.top - POPOVER_GAP - clampedH),
+      };
+    }
+
+    const spaceRight = vp.width - cutout.right - VIEWPORT_MARGIN;
+    if (spaceRight >= cardWidth + POPOVER_GAP) {
+      return {
+        position: "fixed",
+        width: cardWidth,
+        left: clampLeft(cutout.right + POPOVER_GAP),
+        top: centeredTop,
+      };
+    }
+
+    const spaceLeft = cutout.left - VIEWPORT_MARGIN;
+    if (spaceLeft >= cardWidth + POPOVER_GAP) {
+      return {
+        position: "fixed",
+        width: cardWidth,
+        left: clampLeft(cutout.left - POPOVER_GAP - cardWidth),
+        top: centeredTop,
       };
     }
 
     return {
       position: "fixed",
       width: cardWidth,
-      left,
-      bottom: VIEWPORT_MARGIN,
+      left: centeredLeft,
+      top: maxTop,
     };
-  }, [cutout, vp.width, vp.height]);
+  }, [cutout, vp.width, vp.height, cardHeight]);
 
   const handleNext = () => {
     if (isLast) {
@@ -280,7 +336,9 @@ export default function InteractiveWalkthrough({
     }
   };
 
-  return (
+  if (!mounted) return null;
+
+  return createPortal(
     <AnimatePresence>
       {open ? (
         <div
@@ -339,7 +397,7 @@ export default function InteractiveWalkthrough({
             </svg>
           </motion.div>
 
-          {/* Ember highlight ring around spotlighted target */}
+          {/* White highlight ring around spotlighted target */}
           {cutout ? (
             <div
               aria-hidden="true"
@@ -350,7 +408,7 @@ export default function InteractiveWalkthrough({
                 width: cutout.width,
                 height: cutout.height,
                 boxShadow:
-                  "0 0 0 2px #fc7819, 0 0 28px rgba(252, 120, 25, 0.28)",
+                  "0 0 0 2px #ffffff, 0 0 24px rgba(255, 255, 255, 0.2)",
                 transition: reduced
                   ? "none"
                   : "left 0.26s cubic-bezier(0.22,1,0.36,1), top 0.26s cubic-bezier(0.22,1,0.36,1), width 0.26s cubic-bezier(0.22,1,0.36,1), height 0.26s cubic-bezier(0.22,1,0.36,1)",
@@ -383,7 +441,7 @@ export default function InteractiveWalkthrough({
               boxShadow:
                 "0 0 0 1px rgba(255,255,255,0.12), 0 24px 60px -18px rgba(0,0,0,0.9)",
             }}
-            className="z-[910] rounded-2xl p-5 text-white outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#fc7819]"
+            className="z-[910] max-h-[calc(100vh-2rem)] overflow-y-auto rounded-2xl p-5 text-white outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
           >
             {/* 5-segment progress bar */}
             <div
@@ -402,14 +460,14 @@ export default function InteractiveWalkthrough({
                     aria-label={`Step ${idx + 1}: ${item.title}`}
                     aria-selected={active}
                     onClick={() => setStepIndex(idx)}
-                    className="h-1.5 cursor-pointer rounded-full bg-white/15 p-0 transition-colors hover:bg-white/25 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#fc7819]"
+                    className="h-1.5 cursor-pointer rounded-full bg-white/15 p-0 transition-colors hover:bg-white/25 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
                   >
                     <span
                       className="block h-full rounded-full"
                       style={{
                         width: done || active ? "100%" : "0%",
                         background:
-                          "linear-gradient(90deg, #b45309, #fc7819, #ffb067)",
+                          "linear-gradient(90deg, rgba(255,255,255,0.65), #ffffff)",
                         transition: reduced
                           ? "none"
                           : "width 0.3s cubic-bezier(0.22,1,0.36,1)",
@@ -422,7 +480,7 @@ export default function InteractiveWalkthrough({
 
             {/* Header row */}
             <div className="mt-3.5 flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#fc7819]/15 px-2.5 py-1 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[#ffb980] ring-1 ring-inset ring-[#fc7819]/30">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-2.5 py-1 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-white ring-1 ring-inset ring-white/20">
                 <Compass className="size-3" aria-hidden="true" />
                 <span>
                   {stepIndex + 1}/{TOUR_STEPS.length} · {step.badge}
@@ -433,7 +491,7 @@ export default function InteractiveWalkthrough({
                 type="button"
                 onClick={onClose}
                 aria-label="Close walkthrough"
-                className="inline-flex size-7 cursor-pointer items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#fc7819]"
+                className="inline-flex size-7 cursor-pointer items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
               >
                 <X className="size-4" aria-hidden="true" />
               </button>
@@ -456,7 +514,7 @@ export default function InteractiveWalkthrough({
               <Link
                 href={step.ctaHref}
                 onClick={onClose}
-                className="mt-3 inline-flex items-center gap-1 text-[12.5px] font-medium text-[#ffb980] underline underline-offset-4 transition-colors hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#fc7819]"
+                className="mt-3 inline-flex items-center gap-1 text-[12.5px] font-medium text-white underline underline-offset-4 transition-colors hover:text-zinc-300 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
               >
                 {step.ctaLabel}
               </Link>
@@ -467,7 +525,7 @@ export default function InteractiveWalkthrough({
               <button
                 type="button"
                 onClick={onClose}
-                className="cursor-pointer rounded-lg px-2 py-1.5 text-xs font-medium text-zinc-400 transition-colors hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#fc7819]"
+                className="cursor-pointer rounded-lg px-2 py-1.5 text-xs font-medium text-zinc-400 transition-colors hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
               >
                 Skip tour
               </button>
@@ -477,7 +535,7 @@ export default function InteractiveWalkthrough({
                   type="button"
                   onClick={handleBack}
                   disabled={isFirst}
-                  className="inline-flex h-9 cursor-pointer items-center gap-1 rounded-xl border border-white/15 bg-transparent px-3 text-xs font-medium text-white transition-colors hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#fc7819] disabled:cursor-default disabled:opacity-35 disabled:hover:bg-transparent"
+                  className="inline-flex h-9 cursor-pointer items-center gap-1 rounded-xl border border-white/15 bg-white/[0.06] px-3 text-xs font-medium text-white backdrop-blur-md shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] transition-all hover:border-white/25 hover:bg-white/[0.12] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white disabled:cursor-default disabled:opacity-35 disabled:hover:border-white/15 disabled:hover:bg-white/[0.06]"
                 >
                   <ArrowLeft className="size-3.5" aria-hidden="true" />
                   <span>Back</span>
@@ -485,7 +543,7 @@ export default function InteractiveWalkthrough({
                 <button
                   type="button"
                   onClick={handleNext}
-                  className="inline-flex h-9 cursor-pointer items-center gap-1 rounded-xl bg-white px-3.5 text-xs font-semibold text-zinc-950 transition-colors hover:bg-zinc-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#fc7819]"
+                  className="inline-flex h-9 cursor-pointer items-center gap-1 rounded-xl border border-white/30 bg-white/20 px-3.5 text-xs font-semibold text-white backdrop-blur-md shadow-[inset_0_1px_0_rgba(255,255,255,0.3)] transition-all hover:border-white/40 hover:bg-white/28 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
                 >
                   <span>{isLast ? "Done" : "Next"}</span>
                   {!isLast ? (
@@ -497,6 +555,7 @@ export default function InteractiveWalkthrough({
           </motion.div>
         </div>
       ) : null}
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body,
   );
 }

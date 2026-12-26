@@ -33,17 +33,46 @@ def _transcript_hint(moment: dict, transcript: Optional[list[dict]]) -> str:
     return f"What is said here: \"{said[:400]}\"." if said else ""
 
 
-def build_post_copy(moment: dict, transcript: Optional[list[dict]] = None) -> dict:
+def _creator_profile_hint(user_id: Optional[str]) -> str:
+    """Return niche/bio context so post copy matches what the creator wants."""
+    if not user_id:
+        return ""
+    try:
+        from ..db import SessionLocal
+        from ..models.user import User
+
+        with SessionLocal() as db:
+            user = db.query(User).filter(User.id == user_id).first()
+            if not user:
+                return ""
+            lines: list[str] = []
+            if user.niche and user.niche.strip():
+                lines.append(f"Creator niche: {user.niche.strip()}")
+            if user.bio and user.bio.strip():
+                lines.append(f"Creator bio and goals: {user.bio.strip()}")
+            return ("\n".join(lines) + "\n") if lines else ""
+    except Exception:
+        return ""
+
+
+def build_post_copy(
+    moment: dict,
+    transcript: Optional[list[dict]] = None,
+    user_id: Optional[str] = None,
+) -> dict:
     """Return {title, caption, hashtags, tags} for a moment."""
     label = str(moment.get("label", "Moment"))
+    transcript_hint = _transcript_hint(moment, transcript)
+    creator_hint = _creator_profile_hint(user_id)
 
     if gemini.available():
-        copy = gemini.propose_post_copy(moment, _transcript_hint(moment, transcript))
+        copy = gemini.propose_post_copy(moment, transcript_hint, creator_hint=creator_hint)
         if copy:
             return copy
 
     if minds.available():
-        copy = minds.write_caption(label, _transcript_hint(moment, transcript))
+        combined_hint = "\n".join(part for part in (transcript_hint, creator_hint.strip()) if part)
+        copy = minds.write_caption(label, combined_hint)
         if copy:
             return copy
 

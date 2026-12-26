@@ -84,22 +84,20 @@ export default function Analytics() {
   return (
     <main className="analytics">
       <Reveal as="header" className="analytics__intro">
+        <div>
+          <h1>YouTube analytics</h1>
+          <p>
+            Live YouTube Shorts performance across your uploaded videos, compared
+            against your median.
+          </p>
+        </div>
         <div
           style={{
             display: "flex",
-            alignItems: "flex-end",
-            justifyContent: "space-between",
-            gap: "1rem",
-            flexWrap: "wrap",
+            justifyContent: "center",
+            marginTop: "1.15rem",
           }}
         >
-          <div>
-            <h1>YouTube analytics</h1>
-            <p>
-              Live YouTube Shorts performance across your uploaded videos, compared
-              against your median.
-            </p>
-          </div>
           <div className="hist__filters" role="tablist" aria-label="Filter analytics range">
             {RANGES.map((item) => (
               <button

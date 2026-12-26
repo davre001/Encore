@@ -20,7 +20,7 @@ export default function PostStatus({ checks, onRecut }: PostStatusProps) {
       </div>
       {checks.length === 0 ? (
         <p className="panel__empty">
-          Encore watches the live URL and comes back with hit, mid, or flop — no prompt from you.
+          Encore watches the live URL and comes back with hit, mid, or flop, no prompt from you.
         </p>
       ) : (
         <motion.div className="post-status" layout>

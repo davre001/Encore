@@ -39,8 +39,16 @@ from ..models.schemas import (
     UserSignIn,
     UserSignUp,
 )
-from ..models.user import PasswordReset, User
-from ..services import passkeys, sessions
+from ..models.user import (
+    ChatMessage,
+    MindMemory,
+    PasswordReset,
+    PlaybookRule,
+    PostAnalytics,
+    Project,
+    User,
+)
+from ..services import minds, passkeys, sessions
 from ..services.email import (
     EMAIL_DEBUG_LOG_CODES,
     generate_six_digit_code,
@@ -327,6 +335,31 @@ def update_profile(
         cleaned = body.name.strip()
         if cleaned:
             user.name = cleaned
+    if body.email is not None:
+        cleaned_email = body.email.strip().lower()
+        if not cleaned_email or "@" not in cleaned_email:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="A valid email address is required.",
+            )
+        if cleaned_email != user.email.strip().lower():
+            existing = _find_user_by_email(db, cleaned_email)
+            if existing and existing.id != user.id:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="That email address is already in use.",
+                )
+            user.email = cleaned_email
+    if body.picture is not None:
+        if body.picture == "":
+            user.picture = None
+        elif len(body.picture) > 600_000:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Profile photo is too large.",
+            )
+        else:
+            user.picture = body.picture
     if body.handle is not None:
         user.handle = body.handle.strip()
     if body.niche is not None:
@@ -341,6 +374,25 @@ def update_profile(
         user.onboarded = bool(body.onboarded)
     db.commit()
     db.refresh(user)
+    if body.niche is not None or body.bio is not None:
+        parts = []
+        if user.niche and user.niche.strip():
+            parts.append(f"Creator niche: {user.niche.strip()}")
+        if user.bio and user.bio.strip():
+            parts.append(f"Creator bio and goals: {user.bio.strip()}")
+        if parts:
+            minds.add_persistent_memory(
+                content="\n".join(parts),
+                category="context",
+                key="creator_profile",
+                user_id=user.id,
+            )
+        else:
+            db.query(MindMemory).filter(
+                MindMemory.user_id == user.id,
+                MindMemory.key == "creator_profile",
+            ).delete(synchronize_session=False)
+            db.commit()
     try:
         from . import analytics as analytics_routes
         for key in [k for k in analytics_routes._ANALYTICS_CACHE if k.startswith(f"{user_id}:")]:
@@ -361,6 +413,35 @@ def update_profile(
         auth_provider=user.auth_provider,
         created_at=user.created_at,
     )
+
+
+@router.delete("/account", response_model=MessageResponse)
+def deactivate_account(
+    response: Response,
+    user_id: str = Depends(get_user_id),
+    db: Session = Depends(get_db),
+) -> MessageResponse:
+    """Deactivate and remove the signed-in user account and its associated records."""
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    sessions.revoke_all_sessions(user_id)
+    email_lower = user.email.strip().lower()
+
+    db.query(ChatMessage).filter(ChatMessage.user_id == user_id).delete(synchronize_session=False)
+    db.query(MindMemory).filter(MindMemory.user_id == user_id).delete(synchronize_session=False)
+    db.query(PostAnalytics).filter(PostAnalytics.user_id == user_id).delete(synchronize_session=False)
+    db.query(PlaybookRule).filter(PlaybookRule.user_id == user_id).delete(synchronize_session=False)
+    db.query(Project).filter(Project.user_id == user_id).delete(synchronize_session=False)
+    db.query(PasswordReset).filter(func.lower(PasswordReset.email) == email_lower).delete(
+        synchronize_session=False
+    )
+    db.delete(user)
+    db.commit()
+
+    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    return MessageResponse(message="Account deactivated.")
 
 
 @router.post("/forgot-password", response_model=MessageResponse)

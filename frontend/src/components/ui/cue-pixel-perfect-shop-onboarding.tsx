@@ -682,7 +682,7 @@ export default function CreatorOnboarding({
       return null;
     }
     if (list.length >= MAXS) {
-      setHint("You’ve picked 12 topics — remove one to add another.");
+      setHint("You've picked 12 topics. Remove one to add another.");
       return null;
     }
     setHint("");
