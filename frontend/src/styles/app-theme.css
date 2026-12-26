@@ -78,17 +78,17 @@
   --chart-3: hsl(350 100% 60%);
   --chart-4: hsl(45 100% 50%);
   --chart-5: hsl(0 0% 30%);
-  --glass-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, rgba(16, 16, 22, 0.24) 100%);
-  --glass-bg-hover: linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(16, 16, 22, 0.3) 100%);
-  --glass-bg-active: linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(16, 16, 22, 0.34) 100%);
-  --glass-primary-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.15) 0%, rgba(16, 16, 22, 0.32) 100%);
-  --glass-primary-hover: linear-gradient(180deg, rgba(255, 255, 255, 0.22) 0%, rgba(16, 16, 22, 0.36) 100%);
+  --glass-bg: rgba(0, 0, 0, 0.45);
+  --glass-bg-hover: rgba(0, 0, 0, 0.62);
+  --glass-bg-active: rgba(0, 0, 0, 0.74);
+  --glass-primary-bg: rgba(0, 0, 0, 0.62);
+  --glass-primary-hover: rgba(0, 0, 0, 0.8);
   --glass-primary-ink: #ffffff;
-  --glass-border: rgba(255, 255, 255, 0.2);
-  --glass-border-strong: rgba(255, 255, 255, 0.28);
-  --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.3);
+  --glass-border: rgba(255, 255, 255, 0.14);
+  --glass-border-strong: rgba(255, 255, 255, 0.26);
+  --glass-highlight: none;
   --glass-shadow: none;
-  --glass-blur: blur(26px) saturate(165%);
+  --glass-blur: blur(24px) saturate(150%);
 }
 
 .in-app-theme {

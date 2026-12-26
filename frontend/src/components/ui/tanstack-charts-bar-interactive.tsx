@@ -292,7 +292,7 @@ export const BarChartInteractive = ({
               key={key}
               type="button"
               data-active={activeTab === key}
-              className="backdrop-blur-[26px] backdrop-saturate-[165%] bg-[linear-gradient(180deg,rgba(255,255,255,0.06)_0%,rgba(16,16,22,0.22)_100%)] hover:bg-[linear-gradient(180deg,rgba(255,255,255,0.12)_0%,rgba(16,16,22,0.28)_100%)] data-[active=true]:bg-[linear-gradient(180deg,rgba(255,255,255,0.15)_0%,rgba(16,16,22,0.34)_100%)] data-[active=true]:shadow-[inset_0_1px_0_rgba(255,255,255,0.3)] flex flex-1 cursor-pointer flex-col justify-center gap-1 border-t border-border px-6 py-4 text-left transition-all focus:outline-none even:border-l sm:border-t-0 sm:border-l sm:px-7 sm:py-6"
+              className="backdrop-blur-[24px] backdrop-saturate-[150%] bg-black/45 hover:bg-black/65 data-[active=true]:bg-black/80 text-white flex flex-1 cursor-pointer flex-col justify-center gap-1 border-t border-border px-6 py-4 text-left transition-all focus:outline-none even:border-l sm:border-t-0 sm:border-l sm:px-7 sm:py-6"
               onClick={() => setActiveTab(key)}
             >
               <span className="text-muted-foreground text-xs tracking-wider uppercase whitespace-nowrap">

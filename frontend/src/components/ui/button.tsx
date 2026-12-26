@@ -10,15 +10,15 @@ const buttonVariants = cva(
     variants: {
       variant: {
         default:
-          "border border-white/[0.22] bg-[linear-gradient(180deg,rgba(255,255,255,0.14)_0%,rgba(16,16,22,0.32)_100%)] text-foreground backdrop-blur-[26px] backdrop-saturate-[165%] shadow-[inset_0_1px_0_rgba(255,255,255,0.3)] hover:border-white/[0.32] hover:bg-[linear-gradient(180deg,rgba(255,255,255,0.2)_0%,rgba(16,16,22,0.36)_100%)]",
+          "border border-white/[0.16] bg-black/60 text-white backdrop-blur-[24px] backdrop-saturate-[150%] hover:border-white/[0.26] hover:bg-black/75",
         destructive:
           "bg-destructive text-destructive-foreground hover:bg-destructive/90",
         outline:
-          "border border-white/[0.22] bg-[linear-gradient(180deg,rgba(255,255,255,0.08)_0%,rgba(16,16,22,0.24)_100%)] text-foreground backdrop-blur-[26px] backdrop-saturate-[165%] shadow-[inset_0_1px_0_rgba(255,255,255,0.3)] hover:border-white/[0.3] hover:bg-[linear-gradient(180deg,rgba(255,255,255,0.14)_0%,rgba(16,16,22,0.3)_100%)]",
+          "border border-white/[0.16] bg-black/45 text-white backdrop-blur-[24px] backdrop-saturate-[150%] hover:border-white/[0.26] hover:bg-black/75",
         secondary:
-          "border border-white/[0.2] bg-[linear-gradient(180deg,rgba(255,255,255,0.1)_0%,rgba(16,16,22,0.28)_100%)] text-secondary-foreground backdrop-blur-[26px] backdrop-saturate-[165%] shadow-[inset_0_1px_0_rgba(255,255,255,0.3)] hover:border-white/[0.28] hover:bg-[linear-gradient(180deg,rgba(255,255,255,0.16)_0%,rgba(16,16,22,0.32)_100%)]",
+          "border border-white/[0.16] bg-black/45 text-white backdrop-blur-[24px] backdrop-saturate-[150%] hover:border-white/[0.26] hover:bg-black/75",
         ghost:
-          "border border-transparent backdrop-blur-[26px] backdrop-saturate-[165%] hover:border-white/[0.2] hover:bg-[linear-gradient(180deg,rgba(255,255,255,0.08)_0%,rgba(16,16,22,0.24)_100%)] hover:text-accent-foreground",
+          "border border-transparent backdrop-blur-[24px] backdrop-saturate-[150%] hover:border-white/[0.16] hover:bg-black/60 hover:text-white",
         link: "text-primary underline-offset-4 hover:underline",
       },
       size: {

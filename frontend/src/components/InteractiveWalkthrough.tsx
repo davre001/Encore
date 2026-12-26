@@ -451,13 +451,11 @@ export default function InteractiveWalkthrough({
             }
             style={{
               ...popoverStyle,
-              background:
-                "linear-gradient(180deg, rgba(255, 255, 255, 0.12) 0%, rgba(16, 16, 22, 0.32) 100%)",
-              backdropFilter: "blur(26px) saturate(165%)",
-              WebkitBackdropFilter: "blur(26px) saturate(165%)",
-              border: "1px solid rgba(255, 255, 255, 0.22)",
-              boxShadow:
-                "inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 24px 60px -18px rgba(0, 0, 0, 0.65)",
+              background: "rgba(0, 0, 0, 0.62)",
+              backdropFilter: "blur(24px) saturate(150%)",
+              WebkitBackdropFilter: "blur(24px) saturate(150%)",
+              border: "1px solid rgba(255, 255, 255, 0.18)",
+              boxShadow: "0 24px 60px -18px rgba(0, 0, 0, 0.85)",
             }}
             className="z-[910] max-h-[calc(100vh-2rem)] overflow-y-auto rounded-2xl p-5 text-white outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
           >
@@ -553,7 +551,7 @@ export default function InteractiveWalkthrough({
                   type="button"
                   onClick={handleBack}
                   disabled={isFirst}
-                  className="inline-flex h-9 cursor-pointer items-center gap-1 rounded-xl border border-white/[0.2] bg-[linear-gradient(180deg,rgba(255,255,255,0.08)_0%,rgba(16,16,22,0.24)_100%)] px-3 text-xs font-medium text-white backdrop-blur-[26px] backdrop-saturate-[165%] shadow-[inset_0_1px_0_rgba(255,255,255,0.3)] transition-all hover:border-white/[0.28] hover:bg-[linear-gradient(180deg,rgba(255,255,255,0.14)_0%,rgba(16,16,22,0.3)_100%)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white disabled:cursor-default disabled:opacity-35 disabled:hover:border-white/[0.2] disabled:hover:bg-[linear-gradient(180deg,rgba(255,255,255,0.08)_0%,rgba(16,16,22,0.24)_100%)]"
+                  className="inline-flex h-9 cursor-pointer items-center gap-1 rounded-xl border border-white/[0.18] bg-black/50 px-3 text-xs font-medium text-white backdrop-blur-[24px] backdrop-saturate-[150%] transition-all hover:border-white/[0.28] hover:bg-black/85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white disabled:cursor-default disabled:opacity-35 disabled:hover:border-white/[0.18] disabled:hover:bg-black/50"
                 >
                   <ArrowLeft className="size-3.5" aria-hidden="true" />
                   <span>Back</span>
@@ -561,7 +559,7 @@ export default function InteractiveWalkthrough({
                 <button
                   type="button"
                   onClick={handleNext}
-                  className="inline-flex h-9 cursor-pointer items-center gap-1 rounded-xl border border-white/[0.28] bg-[linear-gradient(180deg,rgba(255,255,255,0.16)_0%,rgba(16,16,22,0.32)_100%)] px-3.5 text-xs font-semibold text-white backdrop-blur-[26px] backdrop-saturate-[165%] shadow-[inset_0_1px_0_rgba(255,255,255,0.3)] transition-all hover:border-white/[0.36] hover:bg-[linear-gradient(180deg,rgba(255,255,255,0.22)_0%,rgba(16,16,22,0.36)_100%)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+                  className="inline-flex h-9 cursor-pointer items-center gap-1 rounded-xl border border-white/[0.28] bg-black/70 px-3.5 text-xs font-semibold text-white backdrop-blur-[24px] backdrop-saturate-[150%] transition-all hover:border-white/[0.38] hover:bg-black/85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
                 >
                   <span>{isLast ? "Done" : "Next"}</span>
                   {!isLast ? (

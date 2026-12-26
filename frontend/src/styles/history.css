@@ -32,11 +32,11 @@
   gap: 0.4rem;
   padding: 0.28rem;
   border-radius: 999px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.07) 0%, rgba(16, 16, 22, 0.24) 100%);
-  border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.2));
-  backdrop-filter: var(--glass-blur, blur(26px) saturate(165%));
-  -webkit-backdrop-filter: var(--glass-blur, blur(26px) saturate(165%));
-  box-shadow: var(--glass-highlight, inset 0 1px 0 rgba(255, 255, 255, 0.3));
+  background: var(--glass-bg, rgba(0, 0, 0, 0.45));
+  border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.14));
+  backdrop-filter: var(--glass-blur, blur(24px) saturate(150%));
+  -webkit-backdrop-filter: var(--glass-blur, blur(24px) saturate(150%));
+  box-shadow: none;
 }
 
 .chip {
@@ -46,15 +46,13 @@
   padding: 0.45rem 0.8rem;
   border: 1px solid transparent;
   border-radius: 999px;
-  background: var(
-    --glass-bg,
-    linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, rgba(16, 16, 22, 0.24) 100%)
-  );
+  background: var(--glass-bg, rgba(0, 0, 0, 0.45));
   color: var(--mute);
   font-size: 0.85rem;
   cursor: pointer;
-  backdrop-filter: var(--glass-blur, blur(26px) saturate(165%));
-  -webkit-backdrop-filter: var(--glass-blur, blur(26px) saturate(165%));
+  backdrop-filter: var(--glass-blur, blur(24px) saturate(150%));
+  -webkit-backdrop-filter: var(--glass-blur, blur(24px) saturate(150%));
+  box-shadow: none;
   transition:
     color 0.18s ease,
     border-color 0.18s ease,
@@ -68,22 +66,16 @@
 }
 
 .chip:hover {
-  color: var(--paper);
-  background: var(
-    --glass-bg-hover,
-    linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(16, 16, 22, 0.3) 100%)
-  );
-  border-color: var(--glass-border, rgba(255, 255, 255, 0.2));
+  color: #ffffff;
+  background: var(--glass-bg-hover, rgba(0, 0, 0, 0.62));
+  border-color: var(--glass-border, rgba(255, 255, 255, 0.14));
 }
 
 .chip.is-on {
-  background: var(
-    --glass-bg-active,
-    linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(16, 16, 22, 0.34) 100%)
-  );
-  border-color: var(--glass-border-strong, rgba(255, 255, 255, 0.28));
-  color: var(--paper);
-  box-shadow: var(--glass-highlight, inset 0 1px 0 rgba(255, 255, 255, 0.3));
+  background: var(--glass-bg-active, rgba(0, 0, 0, 0.74));
+  border-color: var(--glass-border-strong, rgba(255, 255, 255, 0.26));
+  color: #ffffff;
+  box-shadow: none;
 }
 
 .chip em {

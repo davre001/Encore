@@ -155,12 +155,6 @@ function NavbarContent() {
   const [hoveredNav, setHoveredNav] = useState<NavKey | null>(null);
   const [signOutConfirmOpen, setSignOutConfirmOpen] = useState(false);
   const [mounted, setMounted] = useState(false);
-  const [notifAnchor, setNotifAnchor] = useState<{
-    left?: number;
-    right?: number;
-    top?: number;
-    bottom?: number;
-  }>({ left: 80, bottom: 20 });
 
   const accountRef = useRef<HTMLDivElement>(null);
   const notifPanelRef = useRef<HTMLDivElement>(null);
@@ -269,23 +263,13 @@ function NavbarContent() {
     setOpen(false);
   }, [pathname, setOpen]);
 
-  function openNotifPopover(trigger: "desktop" | "mobile") {
+  function openNotifPopover() {
     setMenuOpen(false);
     if (notifOpen) {
       setNotifOpen(false);
       return;
     }
     refreshNotifications();
-    if (trigger === "mobile") {
-      setNotifAnchor({ right: 12, top: 62 });
-    } else if (desktopBellRef.current) {
-      const r = desktopBellRef.current.getBoundingClientRect();
-      const left = Math.min(window.innerWidth - 380, Math.max(12, r.right + 12));
-      const bottom = Math.max(16, window.innerHeight - r.bottom - 12);
-      setNotifAnchor({ left, bottom });
-    } else {
-      setNotifAnchor({ left: 260, bottom: 20 });
-    }
     setNotifOpen(true);
   }
 
@@ -401,7 +385,7 @@ function NavbarContent() {
         aria-expanded={notifOpen}
         onClick={(e) => {
           e.stopPropagation();
-          openNotifPopover("mobile");
+          openNotifPopover();
         }}
       >
         <AnimatedNavIcon
@@ -469,7 +453,7 @@ function NavbarContent() {
             }
             onClick={(e) => {
               e.stopPropagation();
-              openNotifPopover("desktop");
+              openNotifPopover();
             }}
           >
             <span className="side__icon-wrap">
@@ -579,17 +563,16 @@ function NavbarContent() {
                   role="dialog"
                   aria-label="Notifications"
                   className="notif-panel"
-                  style={notifAnchor}
                   initial={
                     reduced
                       ? { opacity: 1 }
-                      : { opacity: 0, y: 8, scale: 0.97 }
+                      : { opacity: 0, y: 12, scale: 0.98 }
                   }
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={
                     reduced
                       ? { opacity: 0 }
-                      : { opacity: 0, y: 8, scale: 0.97 }
+                      : { opacity: 0, y: 10, scale: 0.98 }
                   }
                   transition={{ duration: DUR.fast, ease: EASE }}
                 >
