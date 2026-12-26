@@ -276,8 +276,8 @@ export const BarChartInteractive = ({
   const activeColor = chartConfig[activeTab].color ?? "var(--chart-1)";
 
   return (
-    <Card className={cn("gap-0 py-4 sm:py-0", className)}>
-      <CardHeader className="flex flex-col items-stretch border-b p-0! gap-0 min-h-0 flex-nowrap sm:flex-row">
+    <Card className={cn("gap-0 py-0", className)}>
+      <CardHeader className="flex flex-col items-stretch overflow-hidden rounded-t-[calc(0.75rem-1px)] border-b p-0! gap-0 min-h-0 flex-nowrap sm:flex-row">
         <div className="flex flex-1 flex-col justify-center gap-1 px-6 pt-4 pb-3 sm:pt-6 sm:pb-6">
           <div className="flex items-center justify-between gap-2">
             <CardTitle className="text-lg">{title}</CardTitle>
@@ -292,7 +292,7 @@ export const BarChartInteractive = ({
               key={key}
               type="button"
               data-active={activeTab === key}
-              className="backdrop-blur-md bg-white/[0.025] hover:bg-white/[0.08] data-[active=true]:bg-white/[0.13] data-[active=true]:shadow-[inset_0_1px_0_rgba(255,255,255,0.24)] flex flex-1 cursor-pointer flex-col justify-center gap-1 border-t border-border px-6 py-4 text-left transition-all focus:outline-none even:border-l sm:border-t-0 sm:border-l sm:px-7 sm:py-6"
+              className="backdrop-blur-[26px] backdrop-saturate-[165%] bg-[linear-gradient(180deg,rgba(255,255,255,0.06)_0%,rgba(16,16,22,0.22)_100%)] hover:bg-[linear-gradient(180deg,rgba(255,255,255,0.12)_0%,rgba(16,16,22,0.28)_100%)] data-[active=true]:bg-[linear-gradient(180deg,rgba(255,255,255,0.15)_0%,rgba(16,16,22,0.34)_100%)] data-[active=true]:shadow-[inset_0_1px_0_rgba(255,255,255,0.3)] flex flex-1 cursor-pointer flex-col justify-center gap-1 border-t border-border px-6 py-4 text-left transition-all focus:outline-none even:border-l sm:border-t-0 sm:border-l sm:px-7 sm:py-6"
               onClick={() => setActiveTab(key)}
             >
               <span className="text-muted-foreground text-xs tracking-wider uppercase whitespace-nowrap">

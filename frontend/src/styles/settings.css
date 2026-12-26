@@ -7,8 +7,11 @@
 .settings {
   display: flex;
   flex-direction: column;
+  align-items: center;
   gap: 1.25rem;
   width: 100%;
+  max-width: 56rem;
+  margin-inline: auto;
   padding: 1.6rem 2rem 2.5rem;
 }
 
@@ -17,6 +20,7 @@
 .settings__save {
   width: 100%;
   max-width: 52rem;
+  margin-inline: auto;
 }
 
 .settings__intro h1 {
@@ -100,17 +104,20 @@
 
 .interval button {
   border-radius: 999px;
-  background: var(--glass-bg, rgba(255, 255, 255, 0.06));
-  border-color: var(--glass-border, rgba(255, 255, 255, 0.15));
+  background: var(
+    --glass-bg,
+    linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, rgba(16, 16, 22, 0.24) 100%)
+  );
+  border-color: var(--glass-border, rgba(255, 255, 255, 0.2));
   color: var(--paper);
-  backdrop-filter: var(--glass-blur, blur(16px) saturate(160%));
-  -webkit-backdrop-filter: var(--glass-blur, blur(16px) saturate(160%));
+  backdrop-filter: var(--glass-blur, blur(26px) saturate(165%));
+  -webkit-backdrop-filter: var(--glass-blur, blur(26px) saturate(165%));
 }
 
 .interval button.is-on {
   background: var(
     --glass-bg-active,
-    linear-gradient(180deg, rgba(255, 255, 255, 0.19) 0%, rgba(255, 255, 255, 0.09) 100%)
+    linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(16, 16, 22, 0.34) 100%)
   );
   color: var(--paper);
   border-color: var(--glass-border-strong, rgba(255, 255, 255, 0.28));

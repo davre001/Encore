@@ -553,7 +553,7 @@ export default function InteractiveWalkthrough({
                   type="button"
                   onClick={handleBack}
                   disabled={isFirst}
-                  className="inline-flex h-9 cursor-pointer items-center gap-1 rounded-xl border border-white/15 bg-white/[0.06] px-3 text-xs font-medium text-white backdrop-blur-md shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] transition-all hover:border-white/25 hover:bg-white/[0.12] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white disabled:cursor-default disabled:opacity-35 disabled:hover:border-white/15 disabled:hover:bg-white/[0.06]"
+                  className="inline-flex h-9 cursor-pointer items-center gap-1 rounded-xl border border-white/[0.2] bg-[linear-gradient(180deg,rgba(255,255,255,0.08)_0%,rgba(16,16,22,0.24)_100%)] px-3 text-xs font-medium text-white backdrop-blur-[26px] backdrop-saturate-[165%] shadow-[inset_0_1px_0_rgba(255,255,255,0.3)] transition-all hover:border-white/[0.28] hover:bg-[linear-gradient(180deg,rgba(255,255,255,0.14)_0%,rgba(16,16,22,0.3)_100%)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white disabled:cursor-default disabled:opacity-35 disabled:hover:border-white/[0.2] disabled:hover:bg-[linear-gradient(180deg,rgba(255,255,255,0.08)_0%,rgba(16,16,22,0.24)_100%)]"
                 >
                   <ArrowLeft className="size-3.5" aria-hidden="true" />
                   <span>Back</span>
@@ -561,7 +561,7 @@ export default function InteractiveWalkthrough({
                 <button
                   type="button"
                   onClick={handleNext}
-                  className="inline-flex h-9 cursor-pointer items-center gap-1 rounded-xl border border-white/30 bg-white/20 px-3.5 text-xs font-semibold text-white backdrop-blur-md shadow-[inset_0_1px_0_rgba(255,255,255,0.3)] transition-all hover:border-white/40 hover:bg-white/28 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+                  className="inline-flex h-9 cursor-pointer items-center gap-1 rounded-xl border border-white/[0.28] bg-[linear-gradient(180deg,rgba(255,255,255,0.16)_0%,rgba(16,16,22,0.32)_100%)] px-3.5 text-xs font-semibold text-white backdrop-blur-[26px] backdrop-saturate-[165%] shadow-[inset_0_1px_0_rgba(255,255,255,0.3)] transition-all hover:border-white/[0.36] hover:bg-[linear-gradient(180deg,rgba(255,255,255,0.22)_0%,rgba(16,16,22,0.36)_100%)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
                 >
                   <span>{isLast ? "Done" : "Next"}</span>
                   {!isLast ? (
