@@ -17,7 +17,7 @@ from typing import Callable, Optional
 import httpx
 
 from ..config import GEMINI_API_KEY, GEMINI_MODEL_TEXT, GEMINI_MODEL_VIDEO
-from . import ffmpeg
+from . import editorial_dna, ffmpeg
 
 log = logging.getLogger("uvicorn.error.encore.gemini")
 _LAST_ERROR: ContextVar[Optional[dict]] = ContextVar("gemini_last_error", default=None)
@@ -269,6 +269,7 @@ def _generate_json_from_video_file(
     schema: dict,
     timeout_s: float = 120.0,
     processing_mode: str = "AGENTIC",
+    system_instruction: Optional[str] = None,
     on_progress: Optional[Callable[[str, int], None]] = None,
 ) -> Optional[dict]:
     uri = file_record.get("uri")
@@ -279,7 +280,7 @@ def _generate_json_from_video_file(
         "https://generativelanguage.googleapis.com/v1beta/"
         f"models/{GEMINI_MODEL_VIDEO}:streamGenerateContent?alt=sse"
     )
-    body = {
+    body: dict = {
         "contents": [
             {
                 "parts": [
@@ -299,6 +300,8 @@ def _generate_json_from_video_file(
             "response_schema": schema,
         },
     }
+    if system_instruction:
+        body["system_instruction"] = {"parts": [{"text": system_instruction}]}
     last_error: Exception | None = None
     deadline = time.monotonic() + 360.0
     for attempt in range(3):
@@ -363,7 +366,12 @@ def _generate_json_from_video_file(
     return None
 
 
-def _generate_json(prompt: str, schema: dict, timeout_s: float = 45.0):
+def _generate_json(
+    prompt: str,
+    schema: dict,
+    timeout_s: float = 45.0,
+    system_instruction: Optional[str] = None,
+):
     clear_last_error()
     if not available():
         return None
@@ -371,13 +379,15 @@ def _generate_json(prompt: str, schema: dict, timeout_s: float = 45.0):
         "https://generativelanguage.googleapis.com/v1beta/"
         f"models/{GEMINI_MODEL_TEXT}:generateContent"
     )
-    body = {
+    body: dict = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
             "response_mime_type": "application/json",
             "response_schema": schema,
         },
     }
+    if system_instruction:
+        body["system_instruction"] = {"parts": [{"text": system_instruction}]}
     try:
         response = httpx.post(
             url,
@@ -415,18 +425,27 @@ def translate_cues(texts: list[str], label: str) -> Optional[list[str]]:
     prompt = (
         f"Translate these on-video subtitle lines into {label}.\n"
         f"Return exactly {len(lines)} lines, in the same order, one per input.\n"
-        "Keep each line as short as the original — it has to fit on a phone "
-        "screen — and do not add commentary, numbering or quotation marks.\n\n"
+        "Keep each line as short as the original so it fits comfortably on a phone "
+        "screen, preserve natural phrasing and punctuation, and do not add "
+        "commentary, numbering or quotation marks.\n\n"
         + "\n".join(lines)
     )
-    data = _generate_json(prompt, schema)
+    data = _generate_json(
+        prompt,
+        schema,
+        system_instruction=editorial_dna.system_instruction_for("captions"),
+    )
     if not isinstance(data, dict) or not isinstance(data.get("lines"), list):
         return None
     out = [str(item).strip() for item in data["lines"]]
     return out if len(out) == len(lines) and all(out) else None
 
 
-def generate_text(prompt: str, timeout_s: float = 45.0) -> Optional[str]:
+def generate_text(
+    prompt: str,
+    timeout_s: float = 45.0,
+    system_instruction: Optional[str] = None,
+) -> Optional[str]:
     clear_last_error()
     if not available():
         return None
@@ -434,13 +453,15 @@ def generate_text(prompt: str, timeout_s: float = 45.0) -> Optional[str]:
         "https://generativelanguage.googleapis.com/v1beta/"
         f"models/{GEMINI_MODEL_TEXT}:generateContent"
     )
-    body = {
+    body: dict = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
             "temperature": 0.7,
             "maxOutputTokens": 600,
         },
     }
+    if system_instruction:
+        body["system_instruction"] = {"parts": [{"text": system_instruction}]}
     # Retry the provider call inside the adapter: the route has already saved
     # the creator's message. Replaying the route would duplicate that message.
     # Keep the recovery budget below the frontend's 180-second proxy timeout.
@@ -520,7 +541,10 @@ def chat_reply(
         f"Recent chat:\n{history_lines or 'No recent chat.'}\n\n"
         f"Creator message:\n{text}"
     )
-    return generate_text(prompt)
+    return generate_text(
+        prompt,
+        system_instruction=editorial_dna.system_instruction_for("chat"),
+    )
 
 
 def _ai_lessons_block() -> str:
@@ -566,11 +590,13 @@ def propose_post_copy(
         "required": ["title", "caption", "hashtags", "tags"],
     }
     prompt = (
-        "Write platform-ready short-form post copy for a creator's video cut.\n"
-        "Do not use generic filler like 'Long video to short cut' or mention the editor app.\n"
-        "Make the title specific to the moment, curiosity-driven, and under 70 characters.\n"
-        "Make the caption sound human, specific, and shareable. Use 1-2 short paragraphs.\n"
-        "Return 5-8 relevant hashtags and 4-8 plain search tags.\n\n"
+        "Act as a social media manager preparing platform-ready YouTube Shorts publishing copy for this creator's cut.\n"
+        "Treat each field as a distinct job:\n"
+        "- title: Under 70 characters, search-friendly and curiosity-driven without clickbait, central subject or value near the beginning.\n"
+        "- caption: YouTube description (1-2 short paragraphs) in the creator's voice with natural discovery keywords and specific clip context. No keyword stuffing, generic filler, fabricated claims, or mentioning the editing tool.\n"
+        "- hashtags: 4-7 relevant hashtags combining niche/topic tags with broader discovery terms. Use trends only if they accurately describe this clip and niche. Vary from recent clips.\n"
+        "- tags: 5-10 plain YouTube search tags matching what interested viewers search for (include global or regional terms only when supported by the clip, language, or audience).\n"
+        "If live trend data is unavailable, use evergreen niche keywords and never claim they are trending.\n\n"
         f"Moment label: {label}\n"
         f"Timestamp: {start:.1f}-{end:.1f}s\n"
         f"Why it hits: {reason or 'Strong standalone beat.'}\n"
@@ -578,7 +604,12 @@ def propose_post_copy(
         f"{transcript_hint or ''}"
         f"{_ai_lessons_block()}"
     )
-    data = _generate_json(prompt, schema, timeout_s=45.0)
+    data = _generate_json(
+        prompt,
+        schema,
+        timeout_s=45.0,
+        system_instruction=editorial_dna.system_instruction_for("post_copy"),
+    )
     if not isinstance(data, dict):
         return None
     title = str(data.get("title") or label).strip()
@@ -650,9 +681,15 @@ def propose_caption_segments(
         f"{source}"
         "Return caption segments that follow the spoken speech beat by beat. "
         "Each segment must stay within the clip start/end, use absolute timeline "
-        "seconds, and keep each line short enough for a video subtitle."
+        "seconds, never appear before the speaker says the words, use natural "
+        "sentence case with meaningful punctuation, and stay short enough for "
+        "1 to 2 clean readable lines on screen."
     )
-    data = _generate_json(prompt, schema)
+    data = _generate_json(
+        prompt,
+        schema,
+        system_instruction=editorial_dna.system_instruction_for("captions"),
+    )
     if not isinstance(data, dict) or not isinstance(data.get("segments"), list):
         return None
     out: list[dict] = []
@@ -760,21 +797,26 @@ def propose_video_moments(
     )
     min_moments, max_moments, count_note = _moment_count_guidance(span)
     prompt = (
-        f"Watch this full {span:.1f}s video and find the parts that hit as standalone short clips.\n"
-        "Judge the actual video: visuals, reactions, audio energy, pacing, emotional turns, "
-        "surprise, punchlines, clear claims, and satisfying clip boundaries.\n"
-        "Do not split the video evenly. Do not create a moment just to fill a quota. "
-        "Reject filler, silent setup, repeated wording, and weak sections.\n"
+        f"Watch this full {span:.1f}s video and find the moments that work as intentional standalone short clips.\n"
+        "Use a balanced 3-way selection lens adapted to the creator, content, and audience: "
+        "strongest message or insight, most entertaining or emotionally interesting moments, "
+        "and strongest narrative arc with payoff.\n"
+        "Apply very aggressive dialogue trimming at clip boundaries: cut dead air, unnecessary "
+        "breaths, filler pauses, greetings, throat-clearing, logo intros, and repeated wording. "
+        "Keep a pause only when it clearly carries tension, emotion, humor, emphasis, or "
+        "comprehension. Never start or end mid-word or trim out context that alters meaning.\n"
+        "Respect variable pacing: let fast sections move tightly and give strong reveals, "
+        "reactions, or statements room to breathe. Do not split the video evenly or fill a quota. "
+        "Do not pick sections merely because they are loud or hyped.\n"
         f"Find every distinct usable beat: {count_note}. Aim for {min_moments} to "
         f"{max_moments} moments when the content supports it, but return fewer if only "
-        "fewer sections are genuinely strong. Use exact timestamps from the video and "
-        "keep moments tight enough for a short-form edit.\n"
+        "fewer sections are genuinely strong. Use exact timestamps from the video.\n"
         f"{transcript_context}"
         f"{_ai_lessons_block()}\n"
-        "Rate each moment's standalone strength from 0 to 100: how well it hooks a "
-        "cold viewer, holds attention, and lands without the rest of the video. Be "
-        "discriminating — reserve 85+ for genuinely strong beats and spread the rest "
-        "lower. Return the moments ordered strongest first.\n"
+        "Rate each moment's standalone editorial strength from 0 to 100: balanced message, "
+        "emotional pull, narrative payoff, tight opening strength (without clickbait or "
+        "manufactured hype), and visual credibility. Be discriminating: reserve 85+ for "
+        "genuinely strong beats and spread the rest lower. Return the moments ordered strongest first.\n"
         "Return only JSON in this shape: "
         '{"moments":[{"start":0.0,"end":0.0,"label":"short label","score":0,'
         '"reason":"why this exact section hits"}]}'
@@ -807,6 +849,7 @@ def propose_video_moments(
         prompt=prompt,
         schema=schema,
         processing_mode="STATIC" if span < 300 else "AGENTIC",
+        system_instruction=editorial_dna.system_instruction_for("moments"),
         on_progress=on_progress,
     )
     log.info("Video moment review took %.1fs", time.monotonic() - started)
@@ -905,6 +948,7 @@ def diagnose_flop(
                     prompt=prompt,
                     schema=schema,
                     processing_mode="STATIC",
+                    system_instruction=editorial_dna.system_instruction_for("review"),
                 )
                 if isinstance(data, dict):
                     watched_video = True
@@ -912,7 +956,12 @@ def diagnose_flop(
             log.warning("Gemini video flop diagnosis fell back to text: %s", exc)
 
     if not isinstance(data, dict):
-        data = _generate_json(prompt, schema, timeout_s=45.0)
+        data = _generate_json(
+            prompt,
+            schema,
+            timeout_s=45.0,
+            system_instruction=editorial_dna.system_instruction_for("review"),
+        )
 
     if not isinstance(data, dict):
         return None
@@ -967,14 +1016,23 @@ def propose_moments(transcript: list[dict], span: float) -> Optional[list[dict]]
         f"Count guidance: {count_note}. Aim for {min_moments} to {max_moments} moments "
         "when the transcript supports it, but return fewer if only fewer sections are strong.\n"
         f"{lines}\n\n"
-        "Use only the transcript timing. Do not invent topics. Pick moments that "
-        "can stand alone as short clips, with a clear label and concrete reason.\n"
-        "Rate each moment's standalone strength from 0 to 100: how well it hooks a "
-        "cold viewer and lands without the rest of the video. Be discriminating — "
-        "reserve 85+ for genuinely strong beats. Return them ordered strongest first.\n"
+        "Use only the transcript timing. Do not invent topics or split evenly. Balance "
+        "strongest message or insight, most entertaining or emotionally interesting moments, "
+        "and strongest narrative payoff. Trim dialogue boundaries very aggressively (cut dead "
+        "air, filler pauses, and unnecessary breaths; preserve pauses only for tension, emotion, "
+        "humor, emphasis, or comprehension). Keep enough context so no statement is misleading "
+        "and end on a completed thought. Include a clear label and concrete reason.\n"
+        "Rate each moment's standalone editorial strength from 0 to 100 without rewarding "
+        "empty hype. Be discriminating: reserve 85+ for genuinely strong beats. "
+        "Return them ordered strongest first.\n"
         "Format as JSON: "
         '{"moments":[{"start":0.0,"end":0.0,"label":"string","score":0,"reason":"string"}]}'
     )
-    data = _generate_json(prompt, schema, timeout_s=60.0)
+    data = _generate_json(
+        prompt,
+        schema,
+        timeout_s=60.0,
+        system_instruction=editorial_dna.system_instruction_for("moments"),
+    )
     rows = data.get("moments") if isinstance(data, dict) else None
     return _normalize_moment_rows(rows, span)

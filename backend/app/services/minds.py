@@ -15,7 +15,7 @@ import time
 from typing import Optional
 
 from ..config import MINDS_ALIAS, MINDS_REPLY_TIMEOUT, capabilities
-from . import minds_api
+from . import editorial_dna, minds_api
 
 log = logging.getLogger("encore.minds")
 
@@ -413,9 +413,9 @@ def _intelligent_fallback(
     # If asking about hook advice or intro
     if "hook" in lower or "intro" in lower or "open" in lower:
         return (
-            "For short-form video, hook the viewer within the first 1.5 seconds. Cut any "
-            "greetings like 'Hey guys' or pauses. Open directly with the climax statement, "
-            "unusual premise, or conflict, then deliver the story."
+            "Skip greetings, throat-clearing, and logo intros. Open on the strongest "
+            "valid entry point: a compelling statement, mid-action moment, visual hook, "
+            "emotional reaction, or unresolved question that leads naturally into the story."
         )
 
     # If asking about trimming or split
@@ -487,7 +487,15 @@ def chat_reply(
     # 3. If the Builder API is configured, talk naturally with the Mind
     if available():
         # Cleanly attach context/preference notes without robotic system prompt scripting
-        notes: list[str] = []
+        notes: list[str] = [
+            "Editorial DNA v1.1: Edit with filmmaker, video editor, and motion designer judgment. "
+            "Very aggressive dialogue trimming (preserve word edges, meaning, and intentional pauses), "
+            "variable pacing, minimal editorial on-video captions (mostly white, selective emphasis), "
+            "balanced 3-way clip selection (insight, emotion/entertainment, narrative), and social media "
+            "manager post copy (niche-aware, search-friendly, creator voice, no keyword stuffing). "
+            "Hierarchy: 1) meaning/story, 2) emotional intention, 3) visual continuity/authenticity, "
+            "4) pacing/rhythm, 5) composition/readability, 6) motion/effects. Avoid AI slop."
+        ]
         if context:
             notes.append(f"Current video context: {context}")
         recent_prefs = [
@@ -547,14 +555,16 @@ def propose_moments(transcript: list[dict], span: float) -> Optional[list[dict]]
     moments_alias = f"{MINDS_ALIAS}-moments"
     min_moments, max_moments, count_note = _moment_count_guidance(span)
     prompt = (
+        f"{editorial_dna.MOMENT_SELECTION_DNA}\n\n"
         f"Here is the dialogue transcript of a {span:.0f}s video take:\n"
         f"{lines}\n\n"
         "From this dialogue, find every distinct highlight moment that works as a standalone Short. "
         f"Count guidance: {count_note}. Aim for {min_moments} to {max_moments} moments "
         "when the dialogue supports it, but return fewer if only fewer sections are strong. "
-        "Do not invent topics or split the take evenly. "
-        "Rate each moment's standalone strength from 0 to 100 — how well it hooks a "
-        "cold viewer and lands on its own — reserving 85+ for genuinely strong beats. "
+        "Do not invent topics or split the take evenly. Balance message/insight, emotional or "
+        "entertaining moments, and narrative payoff. Trim boundaries very aggressively while "
+        "protecting word edges, meaningful pauses, and context so meaning is intact. "
+        "Rate each moment's standalone editorial strength from 0 to 100, reserving 85+ for genuinely strong beats. "
         "Return them ordered strongest first. "
         "For each moment, format as JSON: "
         '[{"start": number, "end": number, "label": "string", "score": number, "reason": "string"}]'
@@ -590,12 +600,14 @@ def write_caption(label: str, hint: str = "") -> Optional[dict]:
         return None
     copy_alias = f"{MINDS_ALIAS}-copy"
     prompt = (
-        f"Write platform-ready short-form post copy for a creator clip. Moment label: '{label}'. {hint} "
-        "Avoid generic filler, avoid mentioning Encore, and make the copy specific to this exact moment. "
-        "Title: under 70 characters, curiosity-driven, not clickbait. "
-        "Caption: human, specific, 1-2 short paragraphs. "
-        "Format as JSON with keys title (string), caption (string), hashtags (array of 5-8 #tags), "
-        "tags (array of 4-8 plain words)."
+        f"{editorial_dna.POST_COPY_DNA}\n\n"
+        f"Act as a social media manager preparing YouTube Shorts publishing copy for a creator clip. Moment label: '{label}'. {hint} "
+        "Avoid generic filler, avoid mentioning Encore, avoid fabricating claims or pretending evergreen keywords are trending, and make every field specific to this exact moment and niche. "
+        "title: under 70 characters, search-friendly and curiosity-driven without clickbait, core topic near the start. "
+        "caption: YouTube description, human, specific, 1-2 short paragraphs in the creator's voice with natural search keywords. "
+        "hashtags: array of 4-7 relevant #tags combining niche/topic tags with broader discovery terms (do not repeat previous clips verbatim). "
+        "tags: array of 5-10 plain search words matching what interested viewers search for. "
+        "Format as JSON with keys title, caption, hashtags, tags."
     )
     data = _complete_json(prompt, timeout_s=INLINE_TIMEOUT, alias=copy_alias, want=dict)
     if not isinstance(data, dict):
@@ -620,7 +632,9 @@ def review_post(title: str, views: int, verdict: str) -> Optional[str]:
         return None
     review_alias = f"{MINDS_ALIAS}-reviews"
     prompt = (
+        f"{editorial_dna.REVIEW_DIAGNOSIS_DNA}\n\n"
         f"A clip titled '{title}' got {views} views and graded '{verdict}' "
-        "against the creator's median. Give a one-sentence next step."
+        "against the creator's median. Give a one-sentence next step focused on "
+        "story, emotional intent, pacing, or visual credibility."
     )
     return complete(prompt, timeout_s=INLINE_TIMEOUT, alias=review_alias)
