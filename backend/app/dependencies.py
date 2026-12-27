@@ -16,20 +16,75 @@ bearer_scheme = HTTPBearer(auto_error=False)
 SESSION_COOKIE_NAME = "encore_session"
 ADMIN_COOKIE_NAME = "encore_admin_stepup"
 
+VALID_ADMIN_ROLES = {"superadmin", "editor", "viewer"}
+
+ROLE_LABELS = {
+    "superadmin": "Super admin",
+    "editor": "Editor",
+    "viewer": "Viewer",
+}
+
+ROLE_PERMISSIONS = {
+    "superadmin": {
+        "tabs": ["overview", "team", "users", "jobs", "ai", "storage", "audit"],
+        "canManageAdmins": True,
+        "canManageUsers": True,
+        "canClearJobs": True,
+        "canEditDna": True,
+        "canDeleteLessons": True,
+        "canCleanupProxies": True,
+        "canCleanupDestructive": True,
+    },
+    "editor": {
+        "tabs": ["overview", "users", "jobs", "ai", "storage"],
+        "canManageAdmins": False,
+        "canManageUsers": False,
+        "canClearJobs": True,
+        "canEditDna": True,
+        "canDeleteLessons": True,
+        "canCleanupProxies": True,
+        "canCleanupDestructive": False,
+    },
+    "viewer": {
+        "tabs": ["overview", "jobs", "ai", "storage"],
+        "canManageAdmins": False,
+        "canManageUsers": False,
+        "canClearJobs": False,
+        "canEditDna": False,
+        "canDeleteLessons": False,
+        "canCleanupProxies": False,
+        "canCleanupDestructive": False,
+    },
+}
+
+
+def is_main_admin_email(email: Optional[str]) -> bool:
+    return (email or "").strip().lower() in ADMIN_EMAILS
+
+
+def normalize_admin_role(raw: Optional[str]) -> str:
+    val = (raw or "").strip().lower()
+    if val == "admin":
+        return "editor"
+    if val in VALID_ADMIN_ROLES:
+        return val
+    return "editor"
+
 
 def resolve_admin_role(user: User, db: Session) -> tuple[bool, str]:
     """Enforce the double lock for admin privileges.
 
     - Main admins are verified by ADMIN_EMAILS allowlist and always get "superadmin".
-    - Delegated admins must have role == "admin", be active (not suspended/deactivated),
-      and hold an accepted AdminInvite record for their email address.
+    - Delegated admins must have role in {superadmin, editor, viewer, admin}, be active
+      (not suspended/deactivated), and hold an accepted AdminInvite record for their email.
     """
     email = (user.email or "").strip().lower()
-    if email in ADMIN_EMAILS:
+    if is_main_admin_email(email):
         return True, "superadmin"
     if bool(getattr(user, "suspended", False)) or user.deactivated_at is not None:
         return False, "user"
-    if (getattr(user, "role", "user") or "user") == "admin":
+    raw_role = (getattr(user, "role", "user") or "user").strip().lower()
+    if raw_role in VALID_ADMIN_ROLES or raw_role == "admin":
         accepted = (
             db.query(AdminInvite)
             .filter(
@@ -39,8 +94,12 @@ def resolve_admin_role(user: User, db: Session) -> tuple[bool, str]:
             .first()
         )
         if accepted is not None:
-            return True, "admin"
+            return True, normalize_admin_role(raw_role)
     return False, "user"
+
+
+def permissions_for_role(role: str) -> dict:
+    return dict(ROLE_PERMISSIONS.get(role, ROLE_PERMISSIONS["viewer"]))
 
 
 def get_auth_claims(
@@ -136,7 +195,7 @@ def require_admin_user(
     claims: dict = Depends(get_auth_claims),
     db: Session = Depends(get_db),
 ) -> dict:
-    """Require an authenticated admin (main superadmin or accepted delegated admin)."""
+    """Require an authenticated admin (superadmin, editor, or viewer)."""
     user_id = str(claims["sub"])
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
@@ -159,7 +218,8 @@ def require_admin_user(
         "user": user,
         "claims": claims,
         "role": role,
-        "is_main_admin": role == "superadmin",
+        "is_main_admin": is_main_admin_email(user.email),
+        "permissions": permissions_for_role(role),
     }
 
 
@@ -180,13 +240,30 @@ def require_admin_verified(
     return {**ctx, "stepup": step_claims}
 
 
+def require_admin_roles(*allowed_roles: str):
+    """Dependency factory restricting an admin endpoint to specific verified roles."""
+    allowed = {r.strip().lower() for r in allowed_roles}
+
+    def _checker(ctx: dict = Depends(require_admin_verified)) -> dict:
+        role = str(ctx.get("role") or "").lower()
+        if role not in allowed:
+            labels = ", ".join(ROLE_LABELS.get(r, r) for r in allowed_roles)
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"This action requires {labels} permission.",
+            )
+        return ctx
+
+    return _checker
+
+
 def require_main_admin_verified(
     ctx: dict = Depends(require_admin_verified),
 ) -> dict:
-    """Require the verified main admin (superadmin) for admin team management."""
+    """Require the verified main admin for irreversible root actions."""
     if not ctx.get("is_main_admin"):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only the main admin can manage admin access.",
+            detail="Only the main admin can perform this action.",
         )
     return ctx

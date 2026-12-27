@@ -1,66 +1,208 @@
-"""Email service for password reset codes and notifications."""
+"""Email service for password reset codes, admin invites, OTPs, and notifications."""
 
 import logging
 import os
 import secrets
 import smtplib
-import httpx
+import threading
+import time
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
-from email.utils import parseaddr
+from email.utils import formatdate, make_msgid, parseaddr
 
-logger = logging.getLogger("encore.email")
+import httpx
+from dotenv import load_dotenv
+
+load_dotenv()
+
+logger = logging.getLogger("uvicorn.error.encore.email")
 
 RESEND_API_KEY = os.getenv("RESEND_API_KEY", "").strip()
 RESEND_BASE_URL = os.getenv("RESEND_BASE_URL", "https://api.resend.com").rstrip("/")
-SMTP_HOST = os.getenv("SMTP_HOST", "")
+SMTP_HOST = os.getenv("SMTP_HOST", "").strip()
 SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
-SMTP_USER = os.getenv("SMTP_USER", "")
+SMTP_USER = os.getenv("SMTP_USER", "").strip()
 SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "").replace(" ", "").strip()
-EMAILS_FROM = os.getenv("EMAILS_FROM", "noreply@encore.app")
+EMAILS_FROM = os.getenv("EMAILS_FROM", "noreply@encore.app").strip()
 EMAIL_DEBUG_LOG_CODES = os.getenv("EMAIL_DEBUG_LOG_CODES", "").strip().lower() in {"1", "true", "yes"}
+
+_ERR_LOCK = threading.Lock()
+_LAST_EMAIL_ERROR = ""
+
+
+def _set_last_error(message: str) -> None:
+    global _LAST_EMAIL_ERROR
+    with _ERR_LOCK:
+        _LAST_EMAIL_ERROR = (message or "").strip()
+
+
+def get_last_email_error() -> str:
+    with _ERR_LOCK:
+        return _LAST_EMAIL_ERROR
 
 
 def _resend_api_key() -> str:
     """Use the dedicated API key, or an existing Resend SMTP credential."""
-    if RESEND_API_KEY:
-        return RESEND_API_KEY
-    if SMTP_HOST.strip().lower() == "smtp.resend.com":
-        return SMTP_PASSWORD
+    key = RESEND_API_KEY or os.getenv("RESEND_API_KEY", "").strip()
+    if key:
+        return key
+    host = SMTP_HOST or os.getenv("SMTP_HOST", "").strip()
+    pw = SMTP_PASSWORD or os.getenv("SMTP_PASSWORD", "").replace(" ", "").strip()
+    if host.lower() == "smtp.resend.com":
+        return pw
     return ""
 
+
+def _smtp_config() -> tuple[str, int, str, str, str]:
+    host = (SMTP_HOST or os.getenv("SMTP_HOST", "")).strip()
+    try:
+        port = int(SMTP_PORT or os.getenv("SMTP_PORT", "587"))
+    except ValueError:
+        port = 587
+    user = (SMTP_USER or os.getenv("SMTP_USER", "")).strip()
+    password = (SMTP_PASSWORD or os.getenv("SMTP_PASSWORD", "")).replace(" ", "").strip()
+    sender = (EMAILS_FROM or os.getenv("EMAILS_FROM", "") or user or "noreply@encore.app").strip()
+    return host, port, user, password, sender
 
 
 def resend_configured() -> bool:
     """True when Resend API email delivery is configured."""
-    return bool(_resend_api_key() and EMAILS_FROM)
+    _, _, _, _, sender = _smtp_config()
+    return bool(_resend_api_key() and sender)
 
 
 def smtp_configured() -> bool:
     """True when the backend has enough SMTP config to attempt real email delivery."""
-    return bool(SMTP_HOST and SMTP_USER and SMTP_PASSWORD)
+    host, _port, user, password, _sender = _smtp_config()
+    return bool(host and user and password)
+
 
 def generate_six_digit_code() -> str:
     """Generate a cryptographically secure 6-digit verification code."""
     return f"{secrets.randbelow(900000) + 100000}"
 
 
+def _build_mime_message(sender: str, to_email: str, subject: str, text_body: str, html_body: str) -> MIMEMultipart:
+    msg = MIMEMultipart("alternative")
+    msg["Subject"] = subject
+    msg["From"] = sender
+    msg["To"] = to_email
+    msg["Date"] = formatdate(localtime=True)
+    msg["Message-ID"] = make_msgid()
+    msg.attach(MIMEText(text_body, "plain", "utf-8"))
+    msg.attach(MIMEText(html_body, "html", "utf-8"))
+    return msg
+
+
+def _send_via_smtp(to_email: str, subject: str, text_body: str, html_body: str) -> tuple[bool, str]:
+    host, port, user, password, sender = _smtp_config()
+    if not (host and user and password):
+        return False, "SMTP is not configured."
+    msg = _build_mime_message(sender, to_email, subject, text_body, html_body)
+    envelope_from = parseaddr(sender)[1] or user
+    last_err = ""
+
+    # Try configured port (STARTTLS on 587 or SSL on 465), retrying once on transient error.
+    for attempt in range(2):
+        try:
+            if port == 465:
+                with smtplib.SMTP_SSL(host, port, timeout=20) as server:
+                    server.ehlo()
+                    server.login(user, password)
+                    server.sendmail(envelope_from, [to_email], msg.as_string())
+            else:
+                with smtplib.SMTP(host, port, timeout=20) as server:
+                    server.ehlo()
+                    server.starttls()
+                    server.ehlo()
+                    server.login(user, password)
+                    server.sendmail(envelope_from, [to_email], msg.as_string())
+            logger.info("Email sent to %s via SMTP %s:%s (%s)", to_email, host, port, subject)
+            return True, ""
+        except smtplib.SMTPAuthenticationError as exc:
+            last_err = f"SMTP authentication failed ({exc.smtp_code}). Check your app password."
+            logger.error("SMTP auth failed for %s: %s", to_email, last_err)
+            return False, last_err
+        except (OSError, smtplib.SMTPException) as exc:
+            last_err = f"{type(exc).__name__}: {exc}"
+            logger.warning("SMTP attempt %s failed for %s on %s:%s: %s", attempt + 1, to_email, host, port, last_err)
+            if attempt == 0:
+                time.sleep(0.8)
+
+    # Automatic fallback from 587 STARTTLS to 465 SSL if the host supports it (e.g. Gmail).
+    if port == 587:
+        try:
+            with smtplib.SMTP_SSL(host, 465, timeout=20) as server:
+                server.ehlo()
+                server.login(user, password)
+                server.sendmail(envelope_from, [to_email], msg.as_string())
+            logger.info("Email sent to %s via SMTP SSL fallback %s:465 (%s)", to_email, host, subject)
+            return True, ""
+        except (OSError, smtplib.SMTPException) as exc:
+            last_err = f"{type(exc).__name__}: {exc}"
+            logger.error("SMTP SSL fallback failed for %s on %s:465: %s", to_email, host, last_err)
+
+    return False, last_err or "SMTP delivery failed."
+
+
+def _send_email(to_email: str, subject: str, text_body: str, html_body: str) -> bool:
+    """Shared email transport (Resend -> SMTP with retry/SSL fallback -> debug log)."""
+    _set_last_error("")
+    last_err = ""
+    _, _, _, _, sender = _smtp_config()
+
+    if resend_configured():
+        resend_api_key = _resend_api_key()
+        try:
+            with httpx.Client(timeout=20) as client:
+                resp = client.post(
+                    f"{RESEND_BASE_URL}/emails",
+                    headers={
+                        "Authorization": f"Bearer {resend_api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json={
+                        "from": sender,
+                        "to": [to_email],
+                        "subject": subject,
+                        "text": text_body,
+                        "html": html_body,
+                    },
+                )
+            if 200 <= resp.status_code < 300:
+                logger.info("Email sent to %s via Resend (%s)", to_email, subject)
+                return True
+            last_err = f"Resend HTTP {resp.status_code}: {resp.text[:240]}"
+            logger.error("Resend email failed for %s: %s", to_email, last_err)
+        except Exception as exc:
+            last_err = f"Resend {type(exc).__name__}: {exc}"
+            logger.error("Resend email failed for %s: %s", to_email, last_err)
+
+    if smtp_configured():
+        ok, smtp_err = _send_via_smtp(to_email, subject, text_body, html_body)
+        if ok:
+            return True
+        last_err = smtp_err or last_err
+
+    if EMAIL_DEBUG_LOG_CODES:
+        print(f"\n[ENCORE EMAIL DISPATCH] To: {to_email} | {subject}\n{text_body}\n", flush=True)
+        return True
+
+    _set_last_error(last_err or "No email provider configured.")
+    logger.warning("Email not sent to %s: %s", to_email, get_last_email_error())
+    return False
+
+
 def send_password_reset_email(to_email: str, code: str) -> bool:
-    """Send the 6-digit password reset verification code to the user's email address.
-
-    If SMTP credentials are configured in .env, sends via real TLS SMTP.
-    Otherwise, logs prominently to server output for easy zero-setup testing.
-    """
+    """Send the 6-digit password reset verification code to the user's email address."""
     subject = f"{code} is your Encore password reset code"
-
     text_body = (
         f"Hello,\n\n"
         f"You requested to reset your Encore account password.\n\n"
         f"Your 6-digit verification code is: {code}\n\n"
         f"This code will expire in 15 minutes. If you did not request this, please ignore this email.\n\n"
-        f"— The Encore Team"
+        f"The Encore Team"
     )
-
     html_body = f"""
     <!DOCTYPE html>
     <html>
@@ -76,123 +218,7 @@ def send_password_reset_email(to_email: str, code: str) -> bool:
       </body>
     </html>
     """
-
-    if resend_configured():
-        resend_api_key = _resend_api_key()
-        try:
-            with httpx.Client(timeout=15) as client:
-                resp = client.post(
-                    f"{RESEND_BASE_URL}/emails",
-                    headers={
-                        "Authorization": f"Bearer {resend_api_key}",
-                        "Content-Type": "application/json",
-                    },
-                    json={
-                        "from": EMAILS_FROM,
-                        "to": [to_email],
-                        "subject": subject,
-                        "text": text_body,
-                        "html": html_body,
-                    },
-                )
-            if 200 <= resp.status_code < 300:
-                logger.info(f"Password reset email sent to {to_email} via Resend")
-                return True
-            logger.error(
-                "Failed to send password reset email via Resend: "
-                f"HTTP {resp.status_code}: {resp.text}"
-            )
-        except Exception as e:
-            logger.error(f"Failed to send password reset email via Resend: {type(e).__name__}: {e}")
-    # Real SMTP send if credentials exist
-    if SMTP_HOST and SMTP_USER and SMTP_PASSWORD:
-        try:
-            msg = MIMEMultipart("alternative")
-            msg["Subject"] = subject
-            msg["From"] = EMAILS_FROM
-            msg["To"] = to_email
-
-            msg.attach(MIMEText(text_body, "plain"))
-            msg.attach(MIMEText(html_body, "html"))
-
-            envelope_from = parseaddr(EMAILS_FROM)[1] or SMTP_USER
-            with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=10) as server:
-                server.starttls()
-                server.login(SMTP_USER, SMTP_PASSWORD)
-                server.sendmail(envelope_from, [to_email], msg.as_string())
-            logger.info(f"Password reset email sent to {to_email} via SMTP")
-            return True
-        except Exception as e:
-            logger.error(f"Failed to send password reset email via SMTP: {type(e).__name__}: {e}")
-
-    if EMAIL_DEBUG_LOG_CODES:
-        banner = f"""
-======================================================================
-[ENCORE EMAIL DISPATCH]
-To: {to_email}
-Subject: {subject}
-Verification Code: >>> {code} <<< (Valid for 15 minutes)
-======================================================================
-"""
-        print(banner, flush=True)
-        logger.info(f"Verification code for {to_email}: {code}")
-        return True
-
-    logger.error("Password reset email not sent: SMTP is not configured.")
-    return False
-
-
-def _send_email(to_email: str, subject: str, text_body: str, html_body: str) -> bool:
-    """Shared email transport (Resend -> SMTP -> debug log)."""
-    if resend_configured():
-        resend_api_key = _resend_api_key()
-        try:
-            with httpx.Client(timeout=15) as client:
-                resp = client.post(
-                    f"{RESEND_BASE_URL}/emails",
-                    headers={
-                        "Authorization": f"Bearer {resend_api_key}",
-                        "Content-Type": "application/json",
-                    },
-                    json={
-                        "from": EMAILS_FROM,
-                        "to": [to_email],
-                        "subject": subject,
-                        "text": text_body,
-                        "html": html_body,
-                    },
-                )
-            if 200 <= resp.status_code < 300:
-                logger.info("Email sent to %s via Resend (%s)", to_email, subject)
-                return True
-            logger.error("Resend email failed: HTTP %s: %s", resp.status_code, resp.text)
-        except Exception as exc:
-            logger.error("Resend email failed: %s: %s", type(exc).__name__, exc)
-
-    if SMTP_HOST and SMTP_USER and SMTP_PASSWORD:
-        try:
-            msg = MIMEMultipart("alternative")
-            msg["Subject"] = subject
-            msg["From"] = EMAILS_FROM
-            msg["To"] = to_email
-            msg.attach(MIMEText(text_body, "plain"))
-            msg.attach(MIMEText(html_body, "html"))
-            envelope_from = parseaddr(EMAILS_FROM)[1] or SMTP_USER
-            with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=10) as server:
-                server.starttls()
-                server.login(SMTP_USER, SMTP_PASSWORD)
-                server.sendmail(envelope_from, [to_email], msg.as_string())
-            logger.info("Email sent to %s via SMTP (%s)", to_email, subject)
-            return True
-        except Exception as exc:
-            logger.error("SMTP email failed: %s: %s", type(exc).__name__, exc)
-
-    if EMAIL_DEBUG_LOG_CODES:
-        print(f"\n[ENCORE REVIEW EMAIL] To: {to_email} | {subject}\n{text_body}\n", flush=True)
-        return True
-
-    logger.warning("Review email not sent to %s: no email provider configured.", to_email)
-    return False
+    return _send_email(to_email, subject, text_body, html_body)
 
 
 def send_performance_review_email(
@@ -209,12 +235,7 @@ def send_performance_review_email(
     reasons: list[str] | None = None,
     suggestions: list[str] | None = None,
 ) -> bool:
-    """Send the post-upload performance review email after the user's chosen
-    window (24h, 48h, or 72h):
-      - hit:  congratulatory message + stats
-      - mid:  stats + things that can be improved
-      - flop: stats + what went wrong + practical solutions
-    """
+    """Send the post-upload performance review email after the user's chosen window."""
     verdict_norm = verdict.lower()
     badge_color = {"hit": "#22c55e", "mid": "#f59e0b", "flop": "#ef4444"}.get(
         verdict_norm, "#94a3b8"
@@ -225,7 +246,7 @@ def send_performance_review_email(
 
     if verdict_norm == "hit":
         subject = f"Congrats! Your Short hit {views:,} views after {window_hours}h"
-        headline = "Congrats — your Short landed as a Hit!"
+        headline = "Congrats: your Short landed as a Hit!"
         intro = (
             f"After {window_hours} hours live on YouTube, \"{title}\" outperformed your "
             f"channel median ({median:,} views). Keep leaning into this style and energy!"
@@ -242,7 +263,7 @@ def send_performance_review_email(
         headline = f"Your {window_hours}-hour review is ready: Flop"
         intro = (
             f"After {window_hours} hours live, \"{title}\" didn't reach the audience it deserved. "
-            "Encore watched the video and checked its YouTube stats — here's what went wrong and what to try instead."
+            "Encore watched the video and checked its YouTube stats. Here is what went wrong and what to try instead."
         )
 
     reasons_list = [r.strip() for r in (reasons or []) if r.strip()]
@@ -267,7 +288,7 @@ def send_performance_review_email(
         heading = "What to try instead:" if verdict_norm == "flop" else "Things you can improve:"
         text_parts.append(f"\n{heading}")
         text_parts.extend(f"- {s}" for s in suggestions_list)
-    text_parts.append("\n— Encore")
+    text_parts.append("\nEncore")
     text_body = "\n".join(text_parts)
 
     def _html_list(section_title: str, items: list[str]) -> str:
@@ -313,7 +334,6 @@ def send_performance_review_email(
       </body>
     </html>
     """
-
     return _send_email(to_email, subject, text_body, html_body)
 
 
@@ -325,9 +345,7 @@ def send_new_device_login_email(
     when_label: str,
     settings_url: str,
 ) -> bool:
-    """Alert the user by email when their account is signed in from a new or
-    unrecognized device/browser.
-    """
+    """Alert the user when their account is signed in from a new/unrecognized device."""
     subject = f"New sign-in to your Encore account ({device})"
     text_body = (
         f"Hello,\n\n"
@@ -338,7 +356,7 @@ def send_new_device_login_email(
         f"If this was you, no action is needed.\n"
         f"If you don't recognize this sign-in, open Security settings to sign out of all devices immediately:\n"
         f"{settings_url}\n\n"
-        f"— Encore"
+        f"Encore"
     )
     html_body = f"""
     <!DOCTYPE html>
@@ -378,7 +396,7 @@ def send_email_login_code(to_email: str, code: str) -> bool:
         f"Use the 6-digit verification code below to sign in to Encore:\n\n"
         f"{code}\n\n"
         f"This code will expire in 15 minutes. If you didn't request this, you can safely ignore this email.\n\n"
-        f"— The Encore Team"
+        f"The Encore Team"
     )
     html_body = f"""
     <!DOCTYPE html>
@@ -406,7 +424,7 @@ def send_magic_login_link_email(to_email: str, login_url: str) -> bool:
         f"Click the secure link below to sign in to Encore:\n\n"
         f"{login_url}\n\n"
         f"This single-use link expires in 15 minutes. If you didn't request it, you can safely ignore this email.\n\n"
-        f"— The Encore Team"
+        f"The Encore Team"
     )
     html_body = f"""
     <!DOCTYPE html>
@@ -512,13 +530,14 @@ def send_admin_invite_email(
     to_email: str,
     inviter_email: str,
     invite_url: str,
+    role_label: str = "Editor",
     expires_hours: int = 48,
 ) -> bool:
     """Send an admin invitation email directing the recipient to a secure link to accept or reject."""
-    subject = "Encore Admin access invitation"
+    subject = f"Encore Admin invitation ({role_label})"
     text_body = (
         f"Hello,\n\n"
-        f"{inviter_email} has invited you to become an admin on Encore.\n\n"
+        f"{inviter_email} has invited you to join Encore Admin as: {role_label}.\n\n"
         f"Click the link below to accept or reject admin access:\n\n"
         f"{invite_url}\n\n"
         f"You will review this invitation on a secure Encore page before any access is granted. "
@@ -533,7 +552,7 @@ def send_admin_invite_email(
         <div style="max-width: 500px; margin: 0 auto; background: #0d0d0f; border: 1px solid #27272a; border-radius: 16px; padding: 32px;">
           <h2 style="margin-top: 0; color: #ffffff;">Encore Admin invitation</h2>
           <p style="color: #a1a1aa; font-size: 14px; line-height: 1.6;">
-            <strong style="color: #ffffff;">{inviter_email}</strong> has invited you to join Encore as an admin.
+            <strong style="color: #ffffff;">{inviter_email}</strong> has invited you to join Encore as <strong style="color: #ffffff;">{role_label}</strong>.
           </p>
           <p style="color: #a1a1aa; font-size: 14px; line-height: 1.6;">
             Click the link below to accept or reject admin access:

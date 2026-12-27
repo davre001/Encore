@@ -487,15 +487,8 @@ def chat_reply(
     # 3. If the Builder API is configured, talk naturally with the Mind
     if available():
         # Cleanly attach context/preference notes without robotic system prompt scripting
-        notes: list[str] = [
-            "Editorial DNA v1.1: Edit with filmmaker, video editor, and motion designer judgment. "
-            "Very aggressive dialogue trimming (preserve word edges, meaning, and intentional pauses), "
-            "variable pacing, minimal editorial on-video captions (mostly white, selective emphasis), "
-            "balanced 3-way clip selection (insight, emotion/entertainment, narrative), and social media "
-            "manager post copy (niche-aware, search-friendly, creator voice, no keyword stuffing). "
-            "Hierarchy: 1) meaning/story, 2) emotional intention, 3) visual continuity/authenticity, "
-            "4) pacing/rhythm, 5) composition/readability, 6) motion/effects. Avoid AI slop."
-        ]
+        core_dna = " ".join(editorial_dna.get_prompt("core").split())[:700]
+        notes: list[str] = [f"Editorial DNA (live): {core_dna}"]
         if context:
             notes.append(f"Current video context: {context}")
         recent_prefs = [
@@ -555,7 +548,7 @@ def propose_moments(transcript: list[dict], span: float) -> Optional[list[dict]]
     moments_alias = f"{MINDS_ALIAS}-moments"
     min_moments, max_moments, count_note = _moment_count_guidance(span)
     prompt = (
-        f"{editorial_dna.MOMENT_SELECTION_DNA}\n\n"
+        f"{editorial_dna.get_prompt('moments')}\n\n"
         f"Here is the dialogue transcript of a {span:.0f}s video take:\n"
         f"{lines}\n\n"
         "From this dialogue, find every distinct highlight moment that works as a standalone Short. "
@@ -600,7 +593,7 @@ def write_caption(label: str, hint: str = "") -> Optional[dict]:
         return None
     copy_alias = f"{MINDS_ALIAS}-copy"
     prompt = (
-        f"{editorial_dna.POST_COPY_DNA}\n\n"
+        f"{editorial_dna.get_prompt('post_copy')}\n\n"
         f"Act as a social media manager preparing YouTube Shorts publishing copy for a creator clip. Moment label: '{label}'. {hint} "
         "Avoid generic filler, avoid mentioning Encore, avoid fabricating claims or pretending evergreen keywords are trending, and make every field specific to this exact moment and niche. "
         "title: under 70 characters, search-friendly and curiosity-driven without clickbait, core topic near the start. "
@@ -632,7 +625,7 @@ def review_post(title: str, views: int, verdict: str) -> Optional[str]:
         return None
     review_alias = f"{MINDS_ALIAS}-reviews"
     prompt = (
-        f"{editorial_dna.REVIEW_DIAGNOSIS_DNA}\n\n"
+        f"{editorial_dna.get_prompt('review')}\n\n"
         f"A clip titled '{title}' got {views} views and graded '{verdict}' "
         "against the creator's median. Give a one-sentence next step focused on "
         "story, emotional intent, pacing, or visual credibility."

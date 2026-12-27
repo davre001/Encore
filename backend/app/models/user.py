@@ -276,6 +276,7 @@ class AdminInvite(Base):
     email = Column(String, index=True, nullable=False)
     invited_by_user_id = Column(String, nullable=True)
     invited_by_email = Column(String, nullable=False, default="")
+    role = Column(String, nullable=False, default="editor")  # superadmin | editor | viewer
     status = Column(String, nullable=False, default="pending")  # pending | accepted | rejected | revoked | expired
     expires_at = Column(BigInteger, nullable=False)
     responded_at = Column(BigInteger, nullable=True)
@@ -302,4 +303,13 @@ class AdminAuditLog(Base):
     @classmethod
     def new_id(cls) -> str:
         return f"alog_{uuid.uuid4().hex[:10]}"
+
+
+class EditorialDnaOverride(Base):
+    __tablename__ = "editorial_dna_overrides"
+
+    section = Column(String, primary_key=True, index=True)
+    content = Column(Text, nullable=False)
+    updated_by = Column(String, nullable=True)
+    updated_at = Column(BigInteger, nullable=False, default=lambda: int(time.time() * 1000))
 

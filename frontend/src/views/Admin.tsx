@@ -11,6 +11,8 @@ import {
   Lock,
   Mail,
   RefreshCw,
+  RotateCcw,
+  Save,
   Shield,
   ShieldAlert,
   Trash2,
@@ -29,6 +31,7 @@ import type {
   AdminAuthStatus,
   AdminJobsData,
   AdminOverview,
+  AdminRole,
   AdminStorageData,
   AdminTeamData,
   AdminUserRow,
@@ -43,7 +46,7 @@ type AdminTab =
   | "storage"
   | "audit";
 
-const TABS: { id: AdminTab; label: string }[] = [
+const ALL_TABS: { id: AdminTab; label: string }[] = [
   { id: "overview", label: "Overview" },
   { id: "team", label: "Admins" },
   { id: "users", label: "Users" },
@@ -51,6 +54,24 @@ const TABS: { id: AdminTab; label: string }[] = [
   { id: "ai", label: "AI & DNA" },
   { id: "storage", label: "Storage" },
   { id: "audit", label: "Audit Log" },
+];
+
+const ROLE_OPTIONS: { id: AdminRole; label: string; desc: string }[] = [
+  {
+    id: "superadmin",
+    label: "Super admin",
+    desc: "Full access: manage admins, users, AI DNA, storage, and audit logs.",
+  },
+  {
+    id: "editor",
+    label: "Editor",
+    desc: "Can view users, clear stuck jobs, edit & sync AI DNA, remove lessons, and clear proxies.",
+  },
+  {
+    id: "viewer",
+    label: "Viewer",
+    desc: "Read-only access to Overview, Jobs, AI & DNA, and Storage metrics.",
+  },
 ];
 
 const RANGES: { id: AnalyticsRange; label: string }[] = [
@@ -99,6 +120,14 @@ function formatRemaining(ms: number | null): string {
   return `${mins}:${String(secs).padStart(2, "0")}`;
 }
 
+function roleLabelFor(role: string, isMainAdmin?: boolean): string {
+  if (isMainAdmin) return "Main Super Admin";
+  if (role === "superadmin") return "Super admin";
+  if (role === "editor") return "Editor";
+  if (role === "viewer") return "Viewer";
+  return "Creator";
+}
+
 export default function AdminView() {
   const [authStatus, setAuthStatus] = useState<AdminAuthStatus | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
@@ -125,9 +154,14 @@ export default function AdminView() {
   const [auditData, setAuditData] = useState<AdminAuditData | null>(null);
 
   const [inviteEmail, setInviteEmail] = useState("");
+  const [inviteRole, setInviteRole] = useState<AdminRole>("editor");
   const [inviting, setInviting] = useState(false);
   const [lastInviteUrl, setLastInviteUrl] = useState<string | null>(null);
+
   const [activeDnaKey, setActiveDnaKey] = useState<string>("core");
+  const [dnaDraft, setDnaDraft] = useState<string>("");
+  const [dnaSaving, setDnaSaving] = useState(false);
+
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
 
@@ -137,6 +171,9 @@ export default function AdminView() {
     try {
       const status = await api.getAdminAuthStatus();
       setAuthStatus(status);
+      if (status.permissions?.tabs?.length && !status.permissions.tabs.includes(tab)) {
+        setTab(status.permissions.tabs[0]);
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Admin access required.";
       setAccessDenied(msg);
@@ -144,11 +181,12 @@ export default function AdminView() {
     } finally {
       setAuthLoading(false);
     }
-  }, []);
+  }, [tab]);
 
   useEffect(() => {
     void checkAdminStatus();
-  }, [checkAdminStatus]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     if (!authStatus?.verified || !authStatus.verifiedUntil) return;
@@ -162,6 +200,12 @@ export default function AdminView() {
     }, 1000);
     return () => window.clearInterval(timer);
   }, [authStatus?.verified, authStatus?.verifiedUntil]);
+
+  useEffect(() => {
+    if (aiData?.editorialDna) {
+      setDnaDraft(aiData.editorialDna[activeDnaKey] || "");
+    }
+  }, [aiData, activeDnaKey]);
 
   const loadTabData = useCallback(
     async (target: AdminTab, query = userSearch) => {
@@ -265,7 +309,7 @@ export default function AdminView() {
     setNotice(null);
     setLastInviteUrl(null);
     try {
-      const res = await api.inviteAdmin(cleaned);
+      const res = await api.inviteAdmin(cleaned, inviteRole);
       setInviteEmail("");
       setNotice({ tone: res.emailSent ? "ok" : "err", text: res.message });
       if (res.inviteUrl) setLastInviteUrl(res.inviteUrl);
@@ -274,6 +318,67 @@ export default function AdminView() {
       setNotice({ tone: "err", text: err instanceof Error ? err.message : "Failed to send invite." });
     } finally {
       setInviting(false);
+    }
+  };
+
+  const handleRoleChange = async (userId: string, nextRole: AdminRole, email: string) => {
+    setNotice(null);
+    try {
+      const res = await api.updateAdminRole(userId, nextRole);
+      setNotice({ tone: "ok", text: `Updated ${email} to ${res.roleLabel}.` });
+      await loadTabData("team");
+    } catch (err) {
+      setNotice({ tone: "err", text: err instanceof Error ? err.message : "Could not update role." });
+    }
+  };
+
+  const handleSaveDna = async () => {
+    setDnaSaving(true);
+    setNotice(null);
+    try {
+      const res = await api.updateEditorialDna(activeDnaKey, dnaDraft);
+      setAiData((prev) =>
+        prev
+          ? {
+              ...prev,
+              editorialDna: res.editorialDna,
+              editorialDnaMeta: res.editorialDnaMeta,
+            }
+          : prev,
+      );
+      setNotice({
+        tone: "ok",
+        text: `Saved '${activeDnaKey}' prompt and synced it live with Encore's AI.`,
+      });
+    } catch (err) {
+      setNotice({ tone: "err", text: err instanceof Error ? err.message : "Failed to save prompt." });
+    } finally {
+      setDnaSaving(false);
+    }
+  };
+
+  const handleResetDna = async () => {
+    setDnaSaving(true);
+    setNotice(null);
+    try {
+      const res = await api.resetEditorialDna(activeDnaKey);
+      setAiData((prev) =>
+        prev
+          ? {
+              ...prev,
+              editorialDna: res.editorialDna,
+              editorialDnaMeta: res.editorialDnaMeta,
+            }
+          : prev,
+      );
+      setNotice({
+        tone: "ok",
+        text: `Reset '${activeDnaKey}' prompt back to default and synced live with AI.`,
+      });
+    } catch (err) {
+      setNotice({ tone: "err", text: err instanceof Error ? err.message : "Failed to reset prompt." });
+    } finally {
+      setDnaSaving(false);
     }
   };
 
@@ -378,8 +483,9 @@ export default function AdminView() {
             </div>
             <h1>Verify admin access</h1>
             <p>
-              Signed in as <strong style={{ color: "#ffffff" }}>{authStatus.email}</strong>.
-              Complete step-up verification to unlock the Admin Console for 30 minutes.
+              Signed in as <strong style={{ color: "#ffffff" }}>{authStatus.email}</strong> (
+              {roleLabelFor(authStatus.role, authStatus.isMainAdmin)}). Complete step-up
+              verification to unlock the Admin Console for 30 minutes.
             </p>
             {stepUpError ? <div className="admin__notice is-error">{stepUpError}</div> : null}
             <div style={{ display: "flex", flexDirection: "column", gap: "0.6rem", marginTop: "0.25rem" }}>
@@ -415,6 +521,11 @@ export default function AdminView() {
 
   void countdownTick;
 
+  const perms = authStatus.permissions;
+  const visibleTabs = ALL_TABS.filter((item) => perms.tabs.includes(item.id));
+  const dnaMeta = aiData?.editorialDnaMeta?.[activeDnaKey];
+  const dnaDirty = Boolean(aiData && dnaDraft !== (aiData.editorialDna[activeDnaKey] || ""));
+
   return (
     <main className="admin">
       <header className="admin__header">
@@ -424,8 +535,8 @@ export default function AdminView() {
           Monitor platform analytics, AI pipelines, storage, users, and admin access.
         </p>
         <div className="admin__session-bar">
-          <span className={`admin__badge${authStatus.isMainAdmin ? " is-main" : ""}`}>
-            {authStatus.isMainAdmin ? "Main Admin" : "Admin"}
+          <span className={`admin__badge${authStatus.role === "superadmin" ? " is-main" : ""}`}>
+            {roleLabelFor(authStatus.role, authStatus.isMainAdmin)}
           </span>
           <span className="admin__badge is-good">
             <CheckCircle2 className="size-3.5" />
@@ -448,7 +559,7 @@ export default function AdminView() {
       </header>
 
       <nav className="admin__tabs" role="tablist" aria-label="Admin sections">
-        {TABS.map((item) => (
+        {visibleTabs.map((item) => (
           <button
             key={item.id}
             type="button"
@@ -558,43 +669,53 @@ export default function AdminView() {
         </section>
       ) : null}
 
-      {tab === "team" && team ? (
+      {tab === "team" && team && perms.canManageAdmins ? (
         <section className="admin__section">
-          {authStatus.isMainAdmin ? (
-            <div className="admin__card">
-              <div className="admin__card-head">
-                <div>
-                  <h2>Invite a new admin</h2>
-                  <p>
-                    They will receive an email with a secure link to accept or reject admin access.
-                  </p>
-                </div>
+          <div className="admin__card">
+            <div className="admin__card-head">
+              <div>
+                <h2>Invite a new admin</h2>
+                <p>
+                  Choose the role to assign first. They will receive an email with a secure link to
+                  accept or reject admin access.
+                </p>
               </div>
-              <form className="admin__form-row" onSubmit={handleInviteSubmit}>
-                <input
-                  type="email"
-                  required
-                  className="admin__input"
-                  placeholder="colleague@example.com"
-                  value={inviteEmail}
-                  onChange={(e) => setInviteEmail(e.target.value)}
-                />
-                <button type="submit" className="admin__btn is-primary" disabled={inviting}>
-                  {inviting ? <Spokes className="size-4" /> : <UserPlus className="size-4" />}
-                  Send invitation
+            </div>
+            <div className="admin__role-grid" role="radiogroup" aria-label="Select admin role">
+              {ROLE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={inviteRole === opt.id}
+                  className={`admin__role-card${inviteRole === opt.id ? " is-on" : ""}`}
+                  onClick={() => setInviteRole(opt.id)}
+                >
+                  <strong>{opt.label}</strong>
+                  <span>{opt.desc}</span>
                 </button>
-              </form>
-              {lastInviteUrl ? (
-                <div className="admin__notice" style={{ marginTop: "0.75rem", wordBreak: "break-all" }}>
-                  Email delivery is unconfigured locally. Share this secure link directly: {lastInviteUrl}
-                </div>
-              ) : null}
+              ))}
             </div>
-          ) : (
-            <div className="admin__notice">
-              Only the main admin can invite or remove admins.
-            </div>
-          )}
+            <form className="admin__form-row" onSubmit={handleInviteSubmit}>
+              <input
+                type="email"
+                required
+                className="admin__input"
+                placeholder="colleague@example.com"
+                value={inviteEmail}
+                onChange={(e) => setInviteEmail(e.target.value)}
+              />
+              <button type="submit" className="admin__btn is-primary" disabled={inviting}>
+                {inviting ? <Spokes className="size-4" /> : <UserPlus className="size-4" />}
+                Send {ROLE_OPTIONS.find((r) => r.id === inviteRole)?.label} invite
+              </button>
+            </form>
+            {lastInviteUrl ? (
+              <div className="admin__notice" style={{ marginTop: "0.75rem", wordBreak: "break-all" }}>
+                Email delivery did not complete. Share this secure link directly: {lastInviteUrl}
+              </div>
+            ) : null}
+          </div>
 
           <div className="admin__card">
             <div className="admin__card-head">
@@ -619,12 +740,25 @@ export default function AdminView() {
                       <td>{m.name}</td>
                       <td>{m.email}</td>
                       <td>
-                        <span className={`admin__badge ${m.isMainAdmin ? "is-main" : "is-good"}`}>
-                          {m.isMainAdmin ? "Main Admin" : "Admin"}
-                        </span>
+                        {m.isMainAdmin ? (
+                          <span className="admin__badge is-main">Main Super Admin</span>
+                        ) : (
+                          <select
+                            className="admin__select"
+                            value={m.role}
+                            aria-label={`Role for ${m.email}`}
+                            onChange={(e) =>
+                              void handleRoleChange(m.id, e.target.value as AdminRole, m.email)
+                            }
+                          >
+                            <option value="superadmin">Super admin</option>
+                            <option value="editor">Editor</option>
+                            <option value="viewer">Viewer</option>
+                          </select>
+                        )}
                       </td>
                       <td>
-                        {authStatus.isMainAdmin && !m.isMainAdmin ? (
+                        {!m.isMainAdmin ? (
                           <button
                             type="button"
                             className="admin__btn is-danger is-sm"
@@ -668,8 +802,8 @@ export default function AdminView() {
                 <thead>
                   <tr>
                     <th>Invited Email</th>
+                    <th>Role</th>
                     <th>Status</th>
-                    <th>Invited By</th>
                     <th>Expires</th>
                     <th>Actions</th>
                   </tr>
@@ -686,6 +820,11 @@ export default function AdminView() {
                       <tr key={inv.id}>
                         <td>{inv.email}</td>
                         <td>
+                          <span className="admin__badge">
+                            {inv.roleLabel || roleLabelFor(inv.role)}
+                          </span>
+                        </td>
+                        <td>
                           <span
                             className={`admin__badge ${
                               inv.status === "accepted"
@@ -698,10 +837,9 @@ export default function AdminView() {
                             {inv.status}
                           </span>
                         </td>
-                        <td>{inv.invitedByEmail}</td>
                         <td>{formatDate(inv.expiresAt)}</td>
                         <td>
-                          {authStatus.isMainAdmin && inv.status === "pending" ? (
+                          {inv.status === "pending" ? (
                             <button
                               type="button"
                               className="admin__btn is-danger is-sm"
@@ -737,7 +875,7 @@ export default function AdminView() {
         </section>
       ) : null}
 
-      {tab === "users" ? (
+      {tab === "users" && perms.tabs.includes("users") ? (
         <section className="admin__section">
           <div className="admin__card">
             <div className="admin__card-head">
@@ -746,7 +884,11 @@ export default function AdminView() {
                   <Users className="size-4" style={{ display: "inline", marginRight: "0.4rem" }} />
                   Users & Sessions ({users.length})
                 </h2>
-                <p>Search accounts, revoke active devices, reactivate accounts, or suspend access.</p>
+                <p>
+                  {perms.canManageUsers
+                    ? "Search accounts, revoke active devices, reactivate accounts, or suspend access."
+                    : "Read-only directory view for Editor accounts."}
+                </p>
               </div>
             </div>
             <form
@@ -778,7 +920,7 @@ export default function AdminView() {
                     <th>Projects / Posts</th>
                     <th>Sessions</th>
                     <th>Status</th>
-                    <th>Actions</th>
+                    {perms.canManageUsers ? <th>Actions</th> : null}
                   </tr>
                 </thead>
                 <tbody>
@@ -808,10 +950,10 @@ export default function AdminView() {
                       <td>{u.activeSessionCount}</td>
                       <td>
                         <div className="admin__actions">
-                          {u.isMainAdmin ? (
-                            <span className="admin__badge is-main">Main Admin</span>
-                          ) : u.isAdmin ? (
-                            <span className="admin__badge is-good">Admin</span>
+                          {u.isAdmin ? (
+                            <span className={`admin__badge ${u.isMainAdmin ? "is-main" : "is-good"}`}>
+                              {roleLabelFor(u.role, u.isMainAdmin)}
+                            </span>
                           ) : null}
                           {u.suspended ? (
                             <span className="admin__badge is-bad">Suspended</span>
@@ -822,67 +964,69 @@ export default function AdminView() {
                           )}
                         </div>
                       </td>
-                      <td>
-                        <div className="admin__actions">
-                          <button
-                            type="button"
-                            className="admin__btn is-sm"
-                            onClick={() =>
-                              setConfirmState({
-                                title: "Sign out all devices?",
-                                body: `All active sessions for ${u.email} will be revoked immediately.`,
-                                confirmLabel: "Revoke sessions",
-                                onConfirm: async () => {
-                                  await api.adminRevokeUserSessions(u.id);
-                                  setNotice({ tone: "ok", text: `Revoked all sessions for ${u.email}.` });
-                                  await loadTabData("users", userSearch);
-                                },
-                              })
-                            }
-                          >
-                            Sign out all
-                          </button>
-                          {u.deactivatedAt ? (
+                      {perms.canManageUsers ? (
+                        <td>
+                          <div className="admin__actions">
                             <button
                               type="button"
                               className="admin__btn is-sm"
-                              onClick={async () => {
-                                await api.adminReactivateUser(u.id);
-                                setNotice({ tone: "ok", text: `Reactivated ${u.email}.` });
-                                await loadTabData("users", userSearch);
-                              }}
-                            >
-                              Reactivate
-                            </button>
-                          ) : null}
-                          {!u.isMainAdmin ? (
-                            <button
-                              type="button"
-                              className={`admin__btn is-sm${u.suspended ? "" : " is-danger"}`}
                               onClick={() =>
                                 setConfirmState({
-                                  title: u.suspended ? "Unsuspend user?" : "Suspend user?",
-                                  body: u.suspended
-                                    ? `${u.email} will be able to sign in again.`
-                                    : `${u.email} will be signed out and blocked from signing in.`,
-                                  confirmLabel: u.suspended ? "Unsuspend" : "Suspend",
-                                  danger: !u.suspended,
+                                  title: "Sign out all devices?",
+                                  body: `All active sessions for ${u.email} will be revoked immediately.`,
+                                  confirmLabel: "Revoke sessions",
                                   onConfirm: async () => {
-                                    await api.adminSuspendUser(u.id, !u.suspended);
-                                    setNotice({
-                                      tone: "ok",
-                                      text: `${u.suspended ? "Unsuspended" : "Suspended"} ${u.email}.`,
-                                    });
+                                    await api.adminRevokeUserSessions(u.id);
+                                    setNotice({ tone: "ok", text: `Revoked all sessions for ${u.email}.` });
                                     await loadTabData("users", userSearch);
                                   },
                                 })
                               }
                             >
-                              {u.suspended ? "Unsuspend" : "Suspend"}
+                              Sign out all
                             </button>
-                          ) : null}
-                        </div>
-                      </td>
+                            {u.deactivatedAt ? (
+                              <button
+                                type="button"
+                                className="admin__btn is-sm"
+                                onClick={async () => {
+                                  await api.adminReactivateUser(u.id);
+                                  setNotice({ tone: "ok", text: `Reactivated ${u.email}.` });
+                                  await loadTabData("users", userSearch);
+                                }}
+                              >
+                                Reactivate
+                              </button>
+                            ) : null}
+                            {!u.isMainAdmin ? (
+                              <button
+                                type="button"
+                                className={`admin__btn is-sm${u.suspended ? "" : " is-danger"}`}
+                                onClick={() =>
+                                  setConfirmState({
+                                    title: u.suspended ? "Unsuspend user?" : "Suspend user?",
+                                    body: u.suspended
+                                      ? `${u.email} will be able to sign in again.`
+                                      : `${u.email} will be signed out and blocked from signing in.`,
+                                    confirmLabel: u.suspended ? "Unsuspend" : "Suspend",
+                                    danger: !u.suspended,
+                                    onConfirm: async () => {
+                                      await api.adminSuspendUser(u.id, !u.suspended);
+                                      setNotice({
+                                        tone: "ok",
+                                        text: `${u.suspended ? "Unsuspended" : "Suspended"} ${u.email}.`,
+                                      });
+                                      await loadTabData("users", userSearch);
+                                    },
+                                  })
+                                }
+                              >
+                                {u.suspended ? "Unsuspend" : "Suspend"}
+                              </button>
+                            ) : null}
+                          </div>
+                        </td>
+                      ) : null}
                     </tr>
                   ))}
                 </tbody>
@@ -932,13 +1076,13 @@ export default function AdminView() {
                     <th>Stage</th>
                     <th>Message</th>
                     <th>Updated</th>
-                    <th>Actions</th>
+                    {perms.canClearJobs ? <th>Actions</th> : null}
                   </tr>
                 </thead>
                 <tbody>
                   {jobsData.jobs.length === 0 ? (
                     <tr>
-                      <td colSpan={6} style={{ color: "#71717a" }}>
+                      <td colSpan={perms.canClearJobs ? 6 : 5} style={{ color: "#71717a" }}>
                         No pipeline jobs recorded yet.
                       </td>
                     </tr>
@@ -966,23 +1110,25 @@ export default function AdminView() {
                         </td>
                         <td>{job.message || "No message"}</td>
                         <td>{formatDate(job.updatedAt)}</td>
-                        <td>
-                          {!job.done ? (
-                            <button
-                              type="button"
-                              className="admin__btn is-danger is-sm"
-                              onClick={async () => {
-                                await api.adminClearJob(job.kind, job.id);
-                                setNotice({ tone: "ok", text: `Cleared ${job.kind} job ${job.id}.` });
-                                await loadTabData("jobs");
-                              }}
-                            >
-                              Clear
-                            </button>
-                          ) : (
-                            <span style={{ color: "#71717a", fontSize: "0.78rem" }}>Done</span>
-                          )}
-                        </td>
+                        {perms.canClearJobs ? (
+                          <td>
+                            {!job.done ? (
+                              <button
+                                type="button"
+                                className="admin__btn is-danger is-sm"
+                                onClick={async () => {
+                                  await api.adminClearJob(job.kind, job.id);
+                                  setNotice({ tone: "ok", text: `Cleared ${job.kind} job ${job.id}.` });
+                                  await loadTabData("jobs");
+                                }}
+                              >
+                                Clear
+                              </button>
+                            ) : (
+                              <span style={{ color: "#71717a", fontSize: "0.78rem" }}>Done</span>
+                            )}
+                          </td>
+                        ) : null}
                       </tr>
                     ))
                   )}
@@ -1042,25 +1188,27 @@ export default function AdminView() {
                 {aiData.aiLessons.map((lesson, idx) => (
                   <div key={`${idx}-${lesson.slice(0, 16)}`} className="admin__lesson-row">
                     <span>{lesson}</span>
-                    <button
-                      type="button"
-                      className="admin__btn is-danger is-sm"
-                      onClick={() =>
-                        setConfirmState({
-                          title: "Remove AI lesson?",
-                          body: "This note will no longer be added to future AI prompts.",
-                          confirmLabel: "Remove",
-                          danger: true,
-                          onConfirm: async () => {
-                            await api.adminDeleteAiLesson(idx);
-                            setNotice({ tone: "ok", text: "AI lesson removed." });
-                            await loadTabData("ai");
-                          },
-                        })
-                      }
-                    >
-                      Remove
-                    </button>
+                    {perms.canDeleteLessons ? (
+                      <button
+                        type="button"
+                        className="admin__btn is-danger is-sm"
+                        onClick={() =>
+                          setConfirmState({
+                            title: "Remove AI lesson?",
+                            body: "This note will no longer be added to future AI prompts.",
+                            confirmLabel: "Remove",
+                            danger: true,
+                            onConfirm: async () => {
+                              await api.adminDeleteAiLesson(idx);
+                              setNotice({ tone: "ok", text: "AI lesson removed." });
+                              await loadTabData("ai");
+                            },
+                          })
+                        }
+                      >
+                        Remove
+                      </button>
+                    ) : null}
                   </div>
                 ))}
               </div>
@@ -1071,7 +1219,17 @@ export default function AdminView() {
             <div className="admin__card-head">
               <div>
                 <h2>Core Editorial DNA prompts</h2>
-                <p>Active system instructions shared across Gemini and Minds.</p>
+                <p>
+                  {perms.canEditDna
+                    ? "Edit any prompt below and click Save & sync with AI. Changes take effect immediately across Gemini and Minds."
+                    : "Read-only view of the active system instructions synced with Gemini and Minds."}
+                </p>
+              </div>
+              <div className="admin__actions">
+                <span className={`admin__badge ${dnaMeta?.isCustom ? "is-warn" : "is-good"}`}>
+                  {dnaMeta?.isCustom ? "Custom (synced)" : "Default"}
+                </span>
+                {!perms.canEditDna ? <span className="admin__badge">Read-only</span> : null}
               </div>
             </div>
             <div className="admin__actions" style={{ marginBottom: "0.9rem" }}>
@@ -1086,7 +1244,65 @@ export default function AdminView() {
                 </button>
               ))}
             </div>
-            <pre className="admin__dna-pre">{aiData.editorialDna[activeDnaKey] || ""}</pre>
+
+            {perms.canEditDna ? (
+              <>
+                <textarea
+                  className="admin__dna-editor"
+                  value={dnaDraft}
+                  onChange={(e) => setDnaDraft(e.target.value)}
+                  spellCheck={false}
+                  aria-label={`Editorial DNA prompt for ${activeDnaKey}`}
+                />
+                <div
+                  style={{
+                    display: "flex",
+                    flexWrap: "wrap",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: "0.75rem",
+                    marginTop: "0.85rem",
+                  }}
+                >
+                  <span style={{ fontSize: "0.78rem", color: "#a1a1aa" }}>
+                    {dnaMeta?.isCustom && dnaMeta.updatedAt
+                      ? `Last synced by ${dnaMeta.updatedBy || "admin"} on ${formatDate(dnaMeta.updatedAt)}`
+                      : "Using built-in Editorial DNA v1.1 default."}
+                  </span>
+                  <div className="admin__actions">
+                    {dnaMeta?.isCustom ? (
+                      <button
+                        type="button"
+                        className="admin__btn is-sm"
+                        disabled={dnaSaving}
+                        onClick={() =>
+                          setConfirmState({
+                            title: `Reset '${activeDnaKey}' prompt?`,
+                            body: "Restores the built-in Editorial DNA default and syncs it live with the AI.",
+                            confirmLabel: "Reset to default",
+                            onConfirm: handleResetDna,
+                          })
+                        }
+                      >
+                        <RotateCcw className="size-3.5" />
+                        Reset to default
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="admin__btn is-primary is-sm"
+                      disabled={dnaSaving || !dnaDirty}
+                      onClick={() => void handleSaveDna()}
+                    >
+                      {dnaSaving ? <Spokes className="size-3.5" /> : <Save className="size-3.5" />}
+                      Save & sync with AI
+                    </button>
+                  </div>
+                </div>
+              </>
+            ) : (
+              <pre className="admin__dna-pre">{aiData.editorialDna[activeDnaKey] || ""}</pre>
+            )}
           </div>
         </section>
       ) : null}
@@ -1123,83 +1339,95 @@ export default function AdminView() {
               <div>
                 <h2>
                   <HardDrive className="size-4" style={{ display: "inline", marginRight: "0.4rem" }} />
-                  Safe cleanup actions
+                  Storage overview & cleanup
                 </h2>
                 <p>Data directory size: {formatBytes(storageData.dataBytes)}</p>
               </div>
             </div>
-            <div className="admin__actions">
-              <button
-                type="button"
-                className="admin__btn"
-                onClick={() =>
-                  setConfirmState({
-                    title: "Clear analysis proxies?",
-                    body: `Deletes ${storageData.proxyCount} cached analysis proxy files (${formatBytes(storageData.proxyBytes)}). Originals stay safe.`,
-                    confirmLabel: "Clear proxies",
-                    onConfirm: async () => {
-                      const res = await api.adminCleanupStorage("proxies");
-                      setStorageData(res.storage);
-                      setNotice({
-                        tone: "ok",
-                        text: `Removed ${res.removedFiles} proxy files (${formatBytes(res.freedBytes)} freed).`,
-                      });
-                    },
-                  })
-                }
-              >
-                Clear analysis proxies
-              </button>
-              <button
-                type="button"
-                className="admin__btn is-danger"
-                onClick={() =>
-                  setConfirmState({
-                    title: "Purge orphaned media?",
-                    body: `Permanently deletes ${storageData.orphanCount} unreferenced files (${formatBytes(storageData.orphanBytes)}).`,
-                    confirmLabel: "Purge orphans",
-                    danger: true,
-                    onConfirm: async () => {
-                      const res = await api.adminCleanupStorage("orphans");
-                      setStorageData(res.storage);
-                      setNotice({
-                        tone: "ok",
-                        text: `Removed ${res.removedFiles} orphaned files (${formatBytes(res.freedBytes)} freed).`,
-                      });
-                    },
-                  })
-                }
-              >
-                Purge orphaned files
-              </button>
-              <button
-                type="button"
-                className="admin__btn is-danger"
-                onClick={() =>
-                  setConfirmState({
-                    title: "Purge expired deactivated accounts?",
-                    body: `Permanently deletes ${storageData.expiredAccounts} accounts past their 7-day grace window.`,
-                    confirmLabel: "Purge accounts",
-                    danger: true,
-                    onConfirm: async () => {
-                      const res = await api.adminCleanupStorage("expired_accounts");
-                      setStorageData(res.storage);
-                      setNotice({
-                        tone: "ok",
-                        text: `Purged ${res.purgedAccounts} expired accounts.`,
-                      });
-                    },
-                  })
-                }
-              >
-                Purge expired accounts
-              </button>
-            </div>
+            {perms.canCleanupProxies || perms.canCleanupDestructive ? (
+              <div className="admin__actions">
+                {perms.canCleanupProxies ? (
+                  <button
+                    type="button"
+                    className="admin__btn"
+                    onClick={() =>
+                      setConfirmState({
+                        title: "Clear analysis proxies?",
+                        body: `Deletes ${storageData.proxyCount} cached analysis proxy files (${formatBytes(storageData.proxyBytes)}). Originals stay safe.`,
+                        confirmLabel: "Clear proxies",
+                        onConfirm: async () => {
+                          const res = await api.adminCleanupStorage("proxies");
+                          setStorageData(res.storage);
+                          setNotice({
+                            tone: "ok",
+                            text: `Removed ${res.removedFiles} proxy files (${formatBytes(res.freedBytes)} freed).`,
+                          });
+                        },
+                      })
+                    }
+                  >
+                    Clear analysis proxies
+                  </button>
+                ) : null}
+                {perms.canCleanupDestructive ? (
+                  <>
+                    <button
+                      type="button"
+                      className="admin__btn is-danger"
+                      onClick={() =>
+                        setConfirmState({
+                          title: "Purge orphaned media?",
+                          body: `Permanently deletes ${storageData.orphanCount} unreferenced files (${formatBytes(storageData.orphanBytes)}).`,
+                          confirmLabel: "Purge orphans",
+                          danger: true,
+                          onConfirm: async () => {
+                            const res = await api.adminCleanupStorage("orphans");
+                            setStorageData(res.storage);
+                            setNotice({
+                              tone: "ok",
+                              text: `Removed ${res.removedFiles} orphaned files (${formatBytes(res.freedBytes)} freed).`,
+                            });
+                          },
+                        })
+                      }
+                    >
+                      Purge orphaned files
+                    </button>
+                    <button
+                      type="button"
+                      className="admin__btn is-danger"
+                      onClick={() =>
+                        setConfirmState({
+                          title: "Purge expired deactivated accounts?",
+                          body: `Permanently deletes ${storageData.expiredAccounts} accounts past their 7-day grace window.`,
+                          confirmLabel: "Purge accounts",
+                          danger: true,
+                          onConfirm: async () => {
+                            const res = await api.adminCleanupStorage("expired_accounts");
+                            setStorageData(res.storage);
+                            setNotice({
+                              tone: "ok",
+                              text: `Purged ${res.purgedAccounts} expired accounts.`,
+                            });
+                          },
+                        })
+                      }
+                    >
+                      Purge expired accounts
+                    </button>
+                  </>
+                ) : null}
+              </div>
+            ) : (
+              <p style={{ color: "#71717a", fontSize: "0.86rem", margin: 0 }}>
+                Viewer accounts have read-only access to storage metrics.
+              </p>
+            )}
           </div>
         </section>
       ) : null}
 
-      {tab === "audit" && auditData ? (
+      {tab === "audit" && auditData && perms.tabs.includes("audit") ? (
         <section className="admin__section">
           <div className="admin__kpi-grid">
             <div className="admin__kpi">
@@ -1218,7 +1446,7 @@ export default function AdminView() {
             <div className="admin__card-head">
               <div>
                 <h2>Admin audit log</h2>
-                <p>Immutable record of admin verifications, invitations, suspensions, and cleanups.</p>
+                <p>Immutable record of admin verifications, invitations, role updates, DNA edits, and cleanups.</p>
               </div>
             </div>
             <div className="admin__table-wrap">

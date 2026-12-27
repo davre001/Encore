@@ -345,6 +345,88 @@
   overflow-y: auto;
 }
 
+.admin__dna-editor {
+  width: 100%;
+  min-height: 300px;
+  padding: 0.95rem;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: #050507;
+  color: #f4f4f5;
+  font-family: var(--font-geist-mono), monospace;
+  font-size: 0.8rem;
+  line-height: 1.6;
+  resize: vertical;
+  outline: none;
+}
+
+.admin__dna-editor:focus {
+  border-color: rgba(255, 255, 255, 0.45);
+}
+
+.admin__select {
+  padding: 0.5rem 0.75rem;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: #050507;
+  color: #ffffff;
+  font-size: 0.84rem;
+  outline: none;
+  cursor: pointer;
+}
+
+.admin__select:focus {
+  border-color: rgba(255, 255, 255, 0.45);
+}
+
+.admin__role-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.65rem;
+  margin-bottom: 0.85rem;
+}
+
+.admin__role-card {
+  appearance: none;
+  text-align: left;
+  padding: 0.75rem 0.9rem;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: #050507;
+  color: #d4d4d8;
+  cursor: pointer;
+  transition: border-color 150ms ease, background 150ms ease, color 150ms ease;
+}
+
+.admin__role-card:hover {
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.admin__role-card.is-on {
+  background: #ffffff;
+  color: #000000;
+  border-color: #ffffff;
+}
+
+.admin__role-card strong {
+  display: block;
+  font-size: 0.86rem;
+  margin-bottom: 0.2rem;
+}
+
+.admin__role-card span {
+  display: block;
+  font-size: 0.74rem;
+  line-height: 1.4;
+  opacity: 0.8;
+}
+
+@media (max-width: 720px) {
+  .admin__role-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 .admin__gate {
   min-height: 75vh;
   display: flex;

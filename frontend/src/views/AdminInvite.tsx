@@ -9,6 +9,16 @@ import { Spokes } from "@/components/ui/spokes";
 import { useAuth } from "@/context/AuthContext";
 import type { AdminInviteInfo } from "@/types";
 
+function describeRole(role?: string): string {
+  if (role === "superadmin") {
+    return "Full access to manage admins, users, AI DNA prompts, storage, and audit logs.";
+  }
+  if (role === "viewer") {
+    return "Read-only access to platform analytics, pipeline jobs, AI DNA, and storage metrics.";
+  }
+  return "Can view users, clear stuck jobs, edit and sync AI DNA prompts, remove lessons, and clear analysis proxies.";
+}
+
 export default function AdminInviteView() {
   const searchParams = useSearchParams();
   const token = (searchParams.get("token") || "").trim();
@@ -77,7 +87,9 @@ export default function AdminInviteView() {
           body: res.message,
         });
       }
-      setInfo((prev) => (prev ? { ...prev, valid: false, status: decision === "accept" ? "accepted" : "rejected" } : prev));
+      setInfo((prev) =>
+        prev ? { ...prev, valid: false, status: decision === "accept" ? "accepted" : "rejected" } : prev,
+      );
     } catch (err) {
       setResult({
         tone: "err",
@@ -93,6 +105,10 @@ export default function AdminInviteView() {
   const emailMatches =
     Boolean(user && info?.email) &&
     user!.email.trim().toLowerCase() === info!.email.trim().toLowerCase();
+
+  const roleName =
+    info?.roleLabel ||
+    (info?.role === "superadmin" ? "Super admin" : info?.role === "viewer" ? "Viewer" : "Editor");
 
   return (
     <main className="admin__gate">
@@ -157,8 +173,12 @@ export default function AdminInviteView() {
             <h1>Admin access invitation</h1>
             <p>
               <strong style={{ color: "#ffffff" }}>{info.invitedByEmail}</strong> invited{" "}
-              <strong style={{ color: "#ffffff" }}>{info.email}</strong> to join Encore as an admin.
+              <strong style={{ color: "#ffffff" }}>{info.email}</strong> to join Encore Admin as{" "}
+              <strong style={{ color: "#ffffff" }}>{roleName}</strong>.
             </p>
+            <div className="admin__notice" style={{ textAlign: "left" }}>
+              <strong>Role permissions ({roleName}):</strong> {describeRole(info.role)}
+            </div>
             {ready && !user ? (
               <div className="admin__notice">
                 Sign in with <strong>{info.email}</strong> to accept this invitation, or reject it below.
@@ -178,7 +198,7 @@ export default function AdminInviteView() {
                   onClick={() => void handleRespond("accept")}
                 >
                   {busy === "accept" ? <Spokes className="size-4" /> : null}
-                  Accept admin access
+                  Accept as {roleName}
                 </button>
               ) : (
                 <Link href={signInHref} className="admin__btn is-primary">

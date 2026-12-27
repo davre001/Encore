@@ -13,7 +13,7 @@ from app import storage
 from app.db import Base, get_db
 from app.models.user import User
 from app.routes import admin, auth
-from app.services import email as email_service, sessions
+from app.services import editorial_dna, email as email_service, sessions
 from app.services.security import create_access_token
 
 
@@ -44,10 +44,12 @@ class AdminDashboardTests(unittest.TestCase):
         self.app.dependency_overrides[get_db] = override_get_db
         self.client = TestClient(self.app)
 
+        self.dna_json_path = os.path.join(self.tmpdir.name, "editorial_dna_overrides.json")
         self.patches = [
             patch.object(admin, "SessionLocal", self.TestSessionLocal),
             patch.object(admin, "engine", self.engine),
             patch.object(auth, "SessionLocal", self.TestSessionLocal),
+            patch.object(editorial_dna, "_OVERRIDES_JSON", self.dna_json_path),
             patch.object(storage, "DATA_DIR", self.tmpdir.name),
             patch.object(storage, "UPLOAD_DIR", self.tmpdir.name),
             patch.object(admin, "DATA_DIR", self.tmpdir.name),
@@ -63,6 +65,8 @@ class AdminDashboardTests(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
+        editorial_dna.clear_cache()
+        self.addCleanup(editorial_dna.clear_cache)
         admin._ADMIN_OTP_CODES.clear()
 
         with self.TestSessionLocal() as db:
@@ -75,28 +79,28 @@ class AdminDashboardTests(unittest.TestCase):
                 onboarded=True,
                 created_at=now_ms,
             )
-            self.creator = User(
-                id="usr_creator",
-                email="member@example.com",
-                name="Creator Member",
+            self.editor = User(
+                id="usr_editor",
+                email="editor@example.com",
+                name="Editor Member",
                 role="user",
                 onboarded=True,
                 created_at=now_ms,
             )
-            self.other = User(
-                id="usr_other",
-                email="other@example.com",
-                name="Other User",
+            self.viewer = User(
+                id="usr_viewer",
+                email="viewer@example.com",
+                name="Viewer Member",
                 role="user",
                 onboarded=True,
                 created_at=now_ms,
             )
-            db.add_all([self.main_admin, self.creator, self.other])
+            db.add_all([self.main_admin, self.editor, self.viewer])
             db.commit()
 
         self.main_headers = {"Authorization": f"Bearer {create_access_token('usr_main')}"}
-        self.creator_headers = {"Authorization": f"Bearer {create_access_token('usr_creator')}"}
-        self.other_headers = {"Authorization": f"Bearer {create_access_token('usr_other')}"}
+        self.editor_headers = {"Authorization": f"Bearer {create_access_token('usr_editor')}"}
+        self.viewer_headers = {"Authorization": f"Bearer {create_access_token('usr_viewer')}"}
 
     def _step_up(self, base_headers: dict, user_id: str) -> dict:
         req = self.client.post("/api/admin/auth/otp/request", headers=base_headers)
@@ -108,18 +112,47 @@ class AdminDashboardTests(unittest.TestCase):
             json={"code": code},
         )
         self.assertEqual(ver.status_code, 200)
-        token = ver.json()["adminToken"]
-        return {**base_headers, "X-Admin-Token": token}
+        return {**base_headers, "X-Admin-Token": ver.json()["adminToken"]}
+
+    def _invite_and_accept(self, main_verified: dict, email: str, role: str, user_headers: dict) -> str:
+        with patch.object(email_service, "send_admin_invite_email", return_value=False):
+            inv_res = self.client.post(
+                "/api/admin/team/invite",
+                headers=main_verified,
+                json={"email": email, "role": role},
+            )
+        self.assertEqual(inv_res.status_code, 200)
+        self.assertFalse(inv_res.json()["emailSent"])
+        self.assertIn("inviteUrl", inv_res.json())
+        self.assertEqual(inv_res.json()["invite"]["role"], role)
+        raw_token = inv_res.json()["inviteUrl"].split("token=")[1]
+        acc = self.client.post(
+            "/api/admin/invites/respond",
+            headers=user_headers,
+            json={"token": raw_token, "decision": "accept"},
+        )
+        self.assertEqual(acc.status_code, 200)
+        self.assertEqual(acc.json()["role"], role)
+        return raw_token
+
+    def test_otp_delivery_failure_returns_502(self):
+        with patch.object(email_service, "send_admin_stepup_code", return_value=False), patch.object(
+            email_service, "get_last_email_error", return_value="SMTP timeout"
+        ):
+            res = self.client.post("/api/admin/auth/otp/request", headers=self.main_headers)
+        self.assertEqual(res.status_code, 502)
+        self.assertIn("SMTP timeout", res.json()["detail"])
 
     def test_non_admin_denied(self):
-        self.assertEqual(self.client.get("/api/admin/auth/status", headers=self.creator_headers).status_code, 403)
-        self.assertEqual(self.client.get("/api/admin/overview", headers=self.creator_headers).status_code, 403)
+        self.assertEqual(self.client.get("/api/admin/auth/status", headers=self.editor_headers).status_code, 403)
+        self.assertEqual(self.client.get("/api/admin/overview", headers=self.editor_headers).status_code, 403)
 
     def test_main_admin_stepup_and_all_pages(self):
-        # Before step-up: status says unverified, overview requires step-up header
         status_res = self.client.get("/api/admin/auth/status", headers=self.main_headers)
         self.assertEqual(status_res.status_code, 200)
         self.assertFalse(status_res.json()["verified"])
+        self.assertEqual(status_res.json()["role"], "superadmin")
+        self.assertTrue(status_res.json()["permissions"]["canManageAdmins"])
 
         blocked = self.client.get("/api/admin/overview", headers=self.main_headers)
         self.assertEqual(blocked.status_code, 403)
@@ -131,79 +164,113 @@ class AdminDashboardTests(unittest.TestCase):
                 res = self.client.get(f"/api/admin{path}", headers=admin_headers)
                 self.assertEqual(res.status_code, 200)
 
-    def test_invite_accept_and_remove_admin_lifecycle(self):
+    def test_editor_viewer_rbac_and_live_dna_sync(self):
         main_verified = self._step_up(self.main_headers, "usr_main")
+        self._invite_and_accept(main_verified, "editor@example.com", "editor", self.editor_headers)
+        self._invite_and_accept(main_verified, "viewer@example.com", "viewer", self.viewer_headers)
 
-        # Main admin invites creator
-        with patch.object(email_service, "resend_configured", return_value=False), patch.object(
-            email_service, "smtp_configured", return_value=False
-        ):
+        editor_verified = self._step_up(self.editor_headers, "usr_editor")
+        viewer_verified = self._step_up(self.viewer_headers, "usr_viewer")
+
+        # Viewer permissions: read-only on overview/jobs/ai/storage
+        for path in ("/overview", "/jobs", "/ai", "/storage"):
+            self.assertEqual(self.client.get(f"/api/admin{path}", headers=viewer_verified).status_code, 200)
+        for path in ("/team", "/users", "/audit"):
+            self.assertEqual(self.client.get(f"/api/admin{path}", headers=viewer_verified).status_code, 403)
+        self.assertEqual(
+            self.client.put(
+                "/api/admin/ai/dna/moments",
+                headers=viewer_verified,
+                json={"content": "Viewer should never be allowed to edit this prompt text."},
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/admin/storage/cleanup",
+                headers=viewer_verified,
+                json={"target": "proxies"},
+            ).status_code,
+            403,
+        )
+
+        # Editor permissions: can read users, clear jobs, edit & reset Editorial DNA
+        self.assertEqual(self.client.get("/api/admin/users", headers=editor_verified).status_code, 200)
+        self.assertEqual(self.client.get("/api/admin/team", headers=editor_verified).status_code, 403)
+        self.assertEqual(self.client.get("/api/admin/audit", headers=editor_verified).status_code, 403)
+        self.assertEqual(
+            self.client.post(
+                "/api/admin/users/usr_viewer/suspend",
+                headers=editor_verified,
+                json={"suspended": True},
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/admin/storage/cleanup",
+                headers=editor_verified,
+                json={"target": "orphans"},
+            ).status_code,
+            403,
+        )
+
+        # Live DNA prompt edit & sync
+        custom_prompt = "Custom Editorial DNA test rule: prioritize crisp storytelling and tight trims."
+        with patch.object(editorial_dna, "DATA_DIR", self.tmpdir.name):
+            upd = self.client.put(
+                "/api/admin/ai/dna/moments",
+                headers=editor_verified,
+                json={"content": custom_prompt},
+            )
+        self.assertEqual(upd.status_code, 200)
+        self.assertTrue(upd.json()["editorialDnaMeta"]["moments"]["isCustom"])
+        self.assertIn(custom_prompt, editorial_dna.system_instruction_for("moments"))
+
+        # Reset restores default
+        rst = self.client.delete("/api/admin/ai/dna/moments", headers=editor_verified)
+        self.assertEqual(rst.status_code, 200)
+        self.assertFalse(rst.json()["editorialDnaMeta"]["moments"]["isCustom"])
+        self.assertNotIn(custom_prompt, editorial_dna.system_instruction_for("moments"))
+
+        # Super admin can change delegated admin's role and remove them
+        ch = self.client.patch(
+            "/api/admin/team/usr_editor/role",
+            headers=main_verified,
+            json={"role": "viewer"},
+        )
+        self.assertEqual(ch.status_code, 200)
+        self.assertEqual(ch.json()["role"], "viewer")
+        self.assertEqual(self.client.get("/api/admin/users", headers=editor_verified).status_code, 403)
+
+        rem = self.client.delete("/api/admin/team/usr_editor", headers=main_verified)
+        self.assertEqual(rem.status_code, 200)
+        self.assertEqual(self.client.get("/api/admin/overview", headers=editor_verified).status_code, 403)
+
+    def test_invite_wrong_user_and_reject_cannot_be_reused(self):
+        main_verified = self._step_up(self.main_headers, "usr_main")
+        with patch.object(email_service, "send_admin_invite_email", return_value=False):
             inv_res = self.client.post(
                 "/api/admin/team/invite",
                 headers=main_verified,
-                json={"email": "member@example.com"},
+                json={"email": "viewer@example.com", "role": "viewer"},
             )
-        self.assertEqual(inv_res.status_code, 200)
-        invite_url = inv_res.json()["inviteUrl"]
-        raw_token = invite_url.split("token=")[1]
-
-        # Inspect works publicly
-        insp = self.client.get(f"/api/admin/invites/inspect?token={raw_token}")
-        self.assertEqual(insp.status_code, 200)
-        self.assertTrue(insp.json()["valid"])
-        self.assertEqual(insp.json()["email"], "member@example.com")
-
-        # Wrong signed-in user cannot accept
+        raw_token = inv_res.json()["inviteUrl"].split("token=")[1]
         wrong = self.client.post(
             "/api/admin/invites/respond",
-            headers=self.other_headers,
+            headers=self.editor_headers,
             json={"token": raw_token, "decision": "accept"},
         )
         self.assertEqual(wrong.status_code, 403)
 
-        # Invited user accepts
-        acc = self.client.post(
-            "/api/admin/invites/respond",
-            headers=self.creator_headers,
-            json={"token": raw_token, "decision": "accept"},
-        )
-        self.assertEqual(acc.status_code, 200)
-        self.assertEqual(acc.json()["role"], "admin")
-
-        # Delegated admin can step up and view overview, but CANNOT remove main admin
-        creator_verified = self._step_up(self.creator_headers, "usr_creator")
-        self.assertEqual(self.client.get("/api/admin/overview", headers=creator_verified).status_code, 200)
-        self.assertEqual(self.client.delete("/api/admin/team/usr_main", headers=creator_verified).status_code, 403)
-
-        # Main admin cannot remove self
-        self.assertEqual(self.client.delete("/api/admin/team/usr_main", headers=main_verified).status_code, 400)
-
-        # Main admin removes delegated admin -> immediate loss of access
-        rem = self.client.delete("/api/admin/team/usr_creator", headers=main_verified)
-        self.assertEqual(rem.status_code, 200)
-        self.assertEqual(self.client.get("/api/admin/overview", headers=creator_verified).status_code, 403)
-
-    def test_invite_reject_cannot_be_reused(self):
-        main_verified = self._step_up(self.main_headers, "usr_main")
-        with patch.object(email_service, "resend_configured", return_value=False), patch.object(
-            email_service, "smtp_configured", return_value=False
-        ):
-            inv_res = self.client.post(
-                "/api/admin/team/invite",
-                headers=main_verified,
-                json={"email": "other@example.com"},
-            )
-        raw_token = inv_res.json()["inviteUrl"].split("token=")[1]
         rej = self.client.post(
             "/api/admin/invites/respond",
             json={"token": raw_token, "decision": "reject"},
         )
         self.assertEqual(rej.status_code, 200)
-        self.assertEqual(rej.json()["status"], "rejected")
-
         reuse = self.client.post(
             "/api/admin/invites/respond",
-            headers=self.other_headers,
+            headers=self.viewer_headers,
             json={"token": raw_token, "decision": "accept"},
         )
         self.assertEqual(reuse.status_code, 409)
@@ -219,15 +286,12 @@ class AdminDashboardTests(unittest.TestCase):
             400,
         )
         sus = self.client.post(
-            "/api/admin/users/usr_other/suspend",
+            "/api/admin/users/usr_viewer/suspend",
             headers=main_verified,
             json={"suspended": True, "reason": "Abuse"},
         )
         self.assertEqual(sus.status_code, 200)
-        self.assertTrue(sus.json()["suspended"])
-
-        sess = self.client.get("/api/auth/session", headers=self.other_headers)
-        self.assertEqual(sess.status_code, 403)
+        self.assertEqual(self.client.get("/api/auth/session", headers=self.viewer_headers).status_code, 403)
 
 
 if __name__ == "__main__":

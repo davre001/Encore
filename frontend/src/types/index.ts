@@ -13,7 +13,7 @@ export type User = {
   experienceLevel?: ExperienceLevel;
   subscriberCount?: number;
   onboarded?: boolean;
-  role?: "user" | "admin" | "superadmin";
+  role?: "user" | "superadmin" | "editor" | "viewer" | "admin";
   isAdmin?: boolean;
 };
 
@@ -351,10 +351,25 @@ export type NotificationsResponse = {
 // Admin Operations Console
 // ---------------------------------------------------------------------------
 
+export type AdminRole = "superadmin" | "editor" | "viewer";
+
+export type AdminPermissions = {
+  tabs: Array<"overview" | "team" | "users" | "jobs" | "ai" | "storage" | "audit">;
+  canManageAdmins: boolean;
+  canManageUsers: boolean;
+  canClearJobs: boolean;
+  canEditDna: boolean;
+  canDeleteLessons: boolean;
+  canCleanupProxies: boolean;
+  canCleanupDestructive: boolean;
+};
+
 export type AdminAuthStatus = {
   isAdmin: boolean;
-  role: "user" | "admin" | "superadmin";
+  role: "user" | AdminRole;
+  roleLabel?: string;
   isMainAdmin: boolean;
+  permissions: AdminPermissions;
   verified: boolean;
   verifiedUntil: number | null;
   method: string | null;
@@ -374,7 +389,8 @@ export type AdminMember = {
   email: string;
   name: string;
   picture?: string | null;
-  role: "admin" | "superadmin";
+  role: AdminRole;
+  roleLabel?: string;
   isMainAdmin: boolean;
   createdAt: number;
 };
@@ -382,6 +398,8 @@ export type AdminMember = {
 export type AdminInviteRow = {
   id: string;
   email: string;
+  role: AdminRole;
+  roleLabel?: string;
   invitedByEmail: string;
   status: "pending" | "accepted" | "rejected" | "revoked" | "expired";
   expiresAt: number;
@@ -398,6 +416,8 @@ export type AdminInviteInfo = {
   valid: boolean;
   status: "pending" | "accepted" | "rejected" | "revoked" | "expired" | "invalid";
   email: string;
+  role?: AdminRole;
+  roleLabel?: string;
   invitedByEmail: string;
   expiresAt: number;
   createdAt: number;
@@ -441,7 +461,8 @@ export type AdminUserRow = {
   niche: string;
   experienceLevel: string;
   subscriberCount: number;
-  role: "user" | "admin" | "superadmin";
+  role: "user" | AdminRole;
+  roleLabel?: string;
   isAdmin: boolean;
   isMainAdmin: boolean;
   youtubeConnected: boolean;
@@ -493,6 +514,10 @@ export type AdminAiData = {
   };
   aiLessons: string[];
   editorialDna: Record<string, string>;
+  editorialDnaMeta?: Record<
+    string,
+    { isCustom: boolean; updatedBy: string; updatedAt: number | null }
+  >;
 };
 
 export type AdminStorageData = {

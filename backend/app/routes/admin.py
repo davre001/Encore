@@ -1,4 +1,6 @@
-"""Admin operations API: step-up auth, team invites, platform analytics, users, jobs, AI/DNA, storage, and audit logs."""
+"""Admin operations API: step-up auth, role-based access (Super admin / Editor / Viewer),
+team invites, platform analytics, users, jobs, live-editable AI/Editorial DNA, storage, and audit logs.
+"""
 
 from __future__ import annotations
 
@@ -20,6 +22,7 @@ from .. import storage
 from ..config import (
     ADMIN_EMAILS,
     ADMIN_INVITE_TTL_HOURS,
+    CORS_ORIGINS,
     DATA_DIR,
     FRONTEND_ORIGIN,
     GEMINI_MODEL_TEXT,
@@ -30,11 +33,14 @@ from ..config import (
 from ..db import SessionLocal, engine, get_db
 from ..dependencies import (
     ADMIN_COOKIE_NAME,
+    ROLE_LABELS,
     extract_admin_stepup_claims,
     get_optional_user,
+    is_main_admin_email,
+    normalize_admin_role,
+    require_admin_roles,
     require_admin_user,
     require_admin_verified,
-    require_main_admin_verified,
     resolve_admin_role,
 )
 from ..models.user import (
@@ -61,9 +67,10 @@ from ..services.security import create_admin_stepup_token
 
 router = APIRouter()
 
+AdminRoleLiteral = Literal["superadmin", "editor", "viewer"]
+
 # Ephemeral admin step-up OTP codes: user_id -> (code, expires_at_ts, requested_at_ts)
 _ADMIN_OTP_CODES: dict[str, tuple[str, float, float]] = {}
-_DEACTIVATION_GRACE_MS = 7 * 24 * 60 * 60 * 1000
 
 
 def _hash_token(raw: str) -> str:
@@ -77,16 +84,23 @@ def _client_ip(request: Request) -> str:
     )
 
 
+def _invite_base_url(request: Request) -> str:
+    origin = (request.headers.get("origin") or "").strip().rstrip("/")
+    allowed = {o.rstrip("/") for o in CORS_ORIGINS if o}
+    if origin and origin in allowed:
+        return origin
+    return FRONTEND_ORIGIN.rstrip("/")
+
+
 def _set_admin_cookie(response: Response, token: str) -> None:
     is_https = FRONTEND_ORIGIN.startswith("https://")
-    max_age = 30 * 60
     response.set_cookie(
         key=ADMIN_COOKIE_NAME,
         value=token,
         httponly=True,
         samesite="lax",
         secure=is_https,
-        max_age=max_age,
+        max_age=30 * 60,
         path="/",
     )
 
@@ -133,7 +147,7 @@ def record_audit(
 
 
 def sync_bootstrap_admins() -> None:
-    """Promote ADMIN_EMAILS accounts to superadmin and ensure role/suspended defaults."""
+    """Promote ADMIN_EMAILS accounts to superadmin and normalize legacy role values."""
     try:
         with SessionLocal() as db:
             dirty = False
@@ -148,6 +162,13 @@ def sync_bootstrap_admins() -> None:
                     dirty = True
                 if email in ADMIN_EMAILS and user.role != "superadmin":
                     user.role = "superadmin"
+                    dirty = True
+                elif user.role == "admin":
+                    user.role = "editor"
+                    dirty = True
+            for inv in db.query(AdminInvite).all():
+                if not getattr(inv, "role", None) or inv.role == "admin":
+                    inv.role = "editor"
                     dirty = True
             if dirty:
                 db.commit()
@@ -218,7 +239,9 @@ def admin_auth_status(
     return {
         "isAdmin": True,
         "role": ctx["role"],
+        "roleLabel": ROLE_LABELS.get(ctx["role"], ctx["role"]),
         "isMainAdmin": ctx["is_main_admin"],
+        "permissions": ctx["permissions"],
         "verified": step_claims is not None,
         "verifiedUntil": int(step_claims["exp"]) * 1000 if step_claims else None,
         "method": step_claims.get("method") if step_claims else None,
@@ -238,7 +261,7 @@ def admin_otp_request(
     user: User = ctx["user"]
     now = time.time()
     prev = _ADMIN_OTP_CODES.get(user.id)
-    if prev and now - prev[2] < 20:
+    if prev and now - prev[2] < 15:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Please wait a few seconds before requesting another code.",
@@ -247,16 +270,17 @@ def admin_otp_request(
     code = email_service.generate_six_digit_code()
     _ADMIN_OTP_CODES[user.id] = (code, now + 10 * 60, now)
     sent = email_service.send_admin_stepup_code(user.email, code)
-    if (
-        not sent
-        and not email_service.resend_configured()
-        and not email_service.smtp_configured()
-        and not email_service.EMAIL_DEBUG_LOG_CODES
-    ):
+    if not sent:
         _ADMIN_OTP_CODES.pop(user.id, None)
+        reason = email_service.get_last_email_error()
+        detail = (
+            f"Could not send verification email to {user.email}. {reason}"
+            if reason
+            else f"Could not send verification email to {user.email}. Check SMTP settings."
+        )
         raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Email delivery is not configured on the server yet.",
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=detail,
         )
     return {"message": f"Verification code sent to {user.email}."}
 
@@ -407,14 +431,19 @@ def inspect_admin_invite(
             "valid": False,
             "status": "invalid",
             "email": "",
+            "role": "editor",
+            "roleLabel": ROLE_LABELS["editor"],
             "invitedByEmail": "",
             "expiresAt": 0,
             "createdAt": 0,
         }
+    role = normalize_admin_role(getattr(invite, "role", "editor"))
     return {
         "valid": invite.status == "pending",
         "status": invite.status,
         "email": invite.email,
+        "role": role,
+        "roleLabel": ROLE_LABELS.get(role, role),
         "invitedByEmail": invite.invited_by_email,
         "expiresAt": int(invite.expires_at or 0),
         "createdAt": int(invite.created_at or 0),
@@ -443,6 +472,7 @@ def respond_admin_invite(
         )
 
     now_ms = int(time.time() * 1000)
+    assigned_role = normalize_admin_role(getattr(invite, "role", "editor"))
 
     if body.decision == "reject":
         invite.status = "rejected"
@@ -455,7 +485,7 @@ def respond_admin_invite(
             action="admin_invite_rejected",
             target_type="admin_invite",
             target_id=invite.id,
-            detail=f"{invite.email} rejected admin access invitation.",
+            detail=f"{invite.email} rejected {ROLE_LABELS.get(assigned_role, assigned_role)} invitation.",
             request=request,
         )
         if invite.invited_by_user_id:
@@ -463,12 +493,11 @@ def respond_admin_invite(
                 invite.invited_by_user_id,
                 kind="info",
                 title="Admin invitation rejected",
-                body=f"{invite.email} declined your admin access invitation.",
+                body=f"{invite.email} declined your {ROLE_LABELS.get(assigned_role, assigned_role)} invitation.",
                 href="/admin",
             )
         return {"status": "rejected", "role": "user", "message": "You have rejected the admin invitation."}
 
-    # Accept requires signing in with the exact invited email address.
     if not current_user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -485,10 +514,10 @@ def respond_admin_invite(
             detail="Suspended accounts cannot accept admin access.",
         )
 
-    if (current_user.email or "").strip().lower() in ADMIN_EMAILS:
+    if is_main_admin_email(current_user.email):
         current_user.role = "superadmin"
     else:
-        current_user.role = "admin"
+        current_user.role = assigned_role
     invite.status = "accepted"
     invite.responded_at = now_ms
     db.commit()
@@ -499,7 +528,7 @@ def respond_admin_invite(
         action="admin_invite_accepted",
         target_type="admin_invite",
         target_id=invite.id,
-        detail=f"{current_user.email} accepted admin access invitation.",
+        detail=f"{current_user.email} accepted {ROLE_LABELS.get(current_user.role, current_user.role)} access.",
         request=request,
     )
     if invite.invited_by_user_id:
@@ -507,22 +536,22 @@ def respond_admin_invite(
             invite.invited_by_user_id,
             kind="info",
             title="Admin invitation accepted",
-            body=f"{current_user.email} accepted admin access and can now enter the Admin Console.",
+            body=f"{current_user.email} accepted {ROLE_LABELS.get(current_user.role, current_user.role)} access.",
             href="/admin",
         )
     return {
         "status": "accepted",
         "role": current_user.role,
-        "message": "Admin access accepted. You can now open the Admin Console.",
+        "message": f"{ROLE_LABELS.get(current_user.role, current_user.role)} access accepted. You can now open the Admin Console.",
     }
 
 
-# --- Admin team management -------------------------------------------------
+# --- Admin team management (Super admin only) ------------------------------
 
 
 @router.get("/team")
 def admin_team(
-    _ctx: dict = Depends(require_admin_verified),
+    _ctx: dict = Depends(require_admin_roles("superadmin")),
     db: Session = Depends(get_db),
 ) -> dict:
     users = db.query(User).order_by(User.created_at.asc()).all()
@@ -537,7 +566,8 @@ def admin_team(
                     "name": u.name,
                     "picture": u.picture,
                     "role": role,
-                    "isMainAdmin": role == "superadmin",
+                    "roleLabel": ROLE_LABELS.get(role, role),
+                    "isMainAdmin": is_main_admin_email(u.email),
                     "createdAt": int(u.created_at or 0),
                 }
             )
@@ -552,10 +582,13 @@ def admin_team(
         if inv.status == "pending" and int(inv.expires_at or 0) <= now_ms:
             inv.status = "expired"
             dirty = True
+        inv_role = normalize_admin_role(getattr(inv, "role", "editor"))
         invites.append(
             {
                 "id": inv.id,
                 "email": inv.email,
+                "role": inv_role,
+                "roleLabel": ROLE_LABELS.get(inv_role, inv_role),
                 "invitedByEmail": inv.invited_by_email,
                 "status": inv.status,
                 "expiresAt": int(inv.expires_at or 0),
@@ -571,29 +604,32 @@ def admin_team(
 
 class _AdminInviteCreateBody(BaseModel):
     email: str
+    role: AdminRoleLiteral = "editor"
 
 
 @router.post("/team/invite")
 def invite_admin(
     body: _AdminInviteCreateBody,
     request: Request,
-    ctx: dict = Depends(require_main_admin_verified),
+    ctx: dict = Depends(require_admin_roles("superadmin")),
     db: Session = Depends(get_db),
 ) -> dict:
     actor: User = ctx["user"]
     email = (body.email or "").strip().lower()
+    role = normalize_admin_role(body.role)
+    role_label = ROLE_LABELS.get(role, role)
+
     if not email or "@" not in email:
         raise HTTPException(status_code=400, detail="Enter a valid email address.")
-    if email == (actor.email or "").strip().lower() or email in ADMIN_EMAILS:
-        raise HTTPException(status_code=400, detail="That email already has main admin access.")
+    if email == (actor.email or "").strip().lower() or is_main_admin_email(email):
+        raise HTTPException(status_code=400, detail="That email already has main Super admin access.")
 
     existing_user = db.query(User).filter(func.lower(User.email) == email).first()
     if existing_user:
         already_admin, _ = resolve_admin_role(existing_user, db)
         if already_admin:
-            raise HTTPException(status_code=409, detail="That user is already an admin.")
+            raise HTTPException(status_code=409, detail="That user already has admin access. Change their role in the table below.")
 
-    # Revoke any earlier pending invite for the same email.
     db.query(AdminInvite).filter(
         func.lower(AdminInvite.email) == email,
         AdminInvite.status == "pending",
@@ -608,6 +644,7 @@ def invite_admin(
         email=email,
         invited_by_user_id=actor.id,
         invited_by_email=actor.email,
+        role=role,
         status="pending",
         expires_at=expires_at,
         created_at=now_ms,
@@ -616,19 +653,21 @@ def invite_admin(
     db.commit()
     db.refresh(invite)
 
-    invite_url = f"{FRONTEND_ORIGIN.rstrip('/')}/admin/invite?token={raw_token}"
+    invite_url = f"{_invite_base_url(request)}/admin/invite?token={raw_token}"
     sent = email_service.send_admin_invite_email(
         to_email=email,
         inviter_email=actor.email,
         invite_url=invite_url,
+        role_label=role_label,
         expires_hours=ADMIN_INVITE_TTL_HOURS,
     )
+    email_err = email_service.get_last_email_error() if not sent else ""
     if existing_user:
         notifications_service.create_notification(
             existing_user.id,
             kind="info",
-            title="Admin access invitation",
-            body=f"{actor.email} invited you to become an admin. Open your email link or review it now.",
+            title=f"Admin invitation ({role_label})",
+            body=f"{actor.email} invited you to become an Encore {role_label}. Review the invitation link to accept or reject.",
             href=f"/admin/invite?token={raw_token}",
         )
 
@@ -638,15 +677,16 @@ def invite_admin(
         action="admin_invite_sent",
         target_type="admin_invite",
         target_id=invite.id,
-        detail=f"Invited {email} to become an admin (email_sent={sent}).",
+        detail=f"Invited {email} as {role_label} (email_sent={sent}{' err=' + email_err if email_err else ''}).",
         request=request,
     )
 
-    email_configured = email_service.resend_configured() or email_service.smtp_configured()
     payload: dict = {
         "invite": {
             "id": invite.id,
             "email": invite.email,
+            "role": role,
+            "roleLabel": role_label,
             "invitedByEmail": invite.invited_by_email,
             "status": invite.status,
             "expiresAt": int(invite.expires_at),
@@ -655,21 +695,76 @@ def invite_admin(
         },
         "emailSent": sent,
         "message": (
-            f"Invitation email sent to {email}."
+            f"Invitation email sent to {email} ({role_label})."
             if sent
-            else f"Invitation created for {email}, but email delivery failed or is not configured."
+            else f"Invitation created for {email} ({role_label}), but email delivery failed: {email_err or 'Check SMTP settings.'}"
         ),
     }
-    if not email_configured:
+    if not sent:
+        payload["emailError"] = email_err
         payload["inviteUrl"] = invite_url
     return payload
+
+
+class _AdminRoleUpdateBody(BaseModel):
+    role: AdminRoleLiteral
+
+
+@router.patch("/team/{target_user_id}/role")
+def update_admin_role(
+    target_user_id: str,
+    body: _AdminRoleUpdateBody,
+    request: Request,
+    ctx: dict = Depends(require_admin_roles("superadmin")),
+    db: Session = Depends(get_db),
+) -> dict:
+    target = db.query(User).filter(User.id == target_user_id).first()
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found.")
+    if is_main_admin_email(target.email):
+        raise HTTPException(status_code=400, detail="The main Super admin role cannot be changed.")
+
+    is_adm, old_role = resolve_admin_role(target, db)
+    if not is_adm:
+        raise HTTPException(status_code=400, detail="User does not currently hold admin access.")
+
+    new_role = normalize_admin_role(body.role)
+    target.role = new_role
+    latest_inv = (
+        db.query(AdminInvite)
+        .filter(
+            func.lower(AdminInvite.email) == (target.email or "").strip().lower(),
+            AdminInvite.status == "accepted",
+        )
+        .order_by(AdminInvite.responded_at.desc())
+        .first()
+    )
+    if latest_inv:
+        latest_inv.role = new_role
+    db.commit()
+
+    record_audit(
+        db,
+        actor=ctx["user"],
+        action="admin_role_updated",
+        target_type="user",
+        target_id=target.id,
+        detail=f"Changed {target.email} role from {ROLE_LABELS.get(old_role, old_role)} to {ROLE_LABELS.get(new_role, new_role)}.",
+        request=request,
+    )
+    return {
+        "status": "ok",
+        "userId": target.id,
+        "role": new_role,
+        "roleLabel": ROLE_LABELS.get(new_role, new_role),
+    }
 
 
 @router.delete("/team/invites/{invite_id}")
 def revoke_admin_invite(
     invite_id: str,
     request: Request,
-    ctx: dict = Depends(require_main_admin_verified),
+    ctx: dict = Depends(require_admin_roles("superadmin")),
     db: Session = Depends(get_db),
 ) -> dict:
     invite = db.query(AdminInvite).filter(AdminInvite.id == invite_id).first()
@@ -694,17 +789,17 @@ def revoke_admin_invite(
 def remove_admin(
     target_user_id: str,
     request: Request,
-    ctx: dict = Depends(require_main_admin_verified),
+    ctx: dict = Depends(require_admin_roles("superadmin")),
     db: Session = Depends(get_db),
 ) -> dict:
     target = db.query(User).filter(User.id == target_user_id).first()
     if not target:
         raise HTTPException(status_code=404, detail="User not found.")
     target_email = (target.email or "").strip().lower()
-    if target_email in ADMIN_EMAILS or target.role == "superadmin":
+    if is_main_admin_email(target_email):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="The main admin cannot be removed.",
+            detail="The main Super admin cannot be removed.",
         )
 
     target.role = "user"
@@ -726,7 +821,7 @@ def remove_admin(
     return {"status": "removed", "userId": target.id, "email": target.email}
 
 
-# --- Overview & platform analytics -----------------------------------------
+# --- Overview & platform analytics (All admin roles) -----------------------
 
 
 @router.get("/overview")
@@ -807,13 +902,13 @@ def admin_overview(
     }
 
 
-# --- Users & sessions ------------------------------------------------------
+# --- Users & sessions (Super admin + Editor read; Super admin mutate) ------
 
 
 @router.get("/users")
 def admin_users(
     q: str = Query(default=""),
-    _ctx: dict = Depends(require_admin_verified),
+    _ctx: dict = Depends(require_admin_roles("superadmin", "editor")),
     db: Session = Depends(get_db),
 ) -> dict:
     needle = (q or "").strip().lower()
@@ -860,8 +955,9 @@ def admin_users(
                 "experienceLevel": u.experience_level or "new",
                 "subscriberCount": int(u.subscriber_count or 0),
                 "role": role,
+                "roleLabel": ROLE_LABELS.get(role, role) if is_adm else "Creator",
                 "isAdmin": is_adm,
-                "isMainAdmin": role == "superadmin",
+                "isMainAdmin": is_main_admin_email(u.email),
                 "youtubeConnected": bool(yt.get("refreshToken")),
                 "youtubeChannelTitle": channel_title or None,
                 "projectCount": int(project_counts.get(u.id, 0)),
@@ -882,7 +978,7 @@ def admin_users(
 def admin_revoke_user_sessions(
     target_user_id: str,
     request: Request,
-    ctx: dict = Depends(require_admin_verified),
+    ctx: dict = Depends(require_admin_roles("superadmin")),
     db: Session = Depends(get_db),
 ) -> dict:
     target = db.query(User).filter(User.id == target_user_id).first()
@@ -907,7 +1003,7 @@ def admin_revoke_user_sessions(
 def admin_reactivate_user(
     target_user_id: str,
     request: Request,
-    ctx: dict = Depends(require_admin_verified),
+    ctx: dict = Depends(require_admin_roles("superadmin")),
     db: Session = Depends(get_db),
 ) -> dict:
     target = db.query(User).filter(User.id == target_user_id).first()
@@ -939,14 +1035,14 @@ def admin_suspend_user(
     target_user_id: str,
     body: _SuspendBody,
     request: Request,
-    ctx: dict = Depends(require_admin_verified),
+    ctx: dict = Depends(require_admin_roles("superadmin")),
     db: Session = Depends(get_db),
 ) -> dict:
     target = db.query(User).filter(User.id == target_user_id).first()
     if not target:
         raise HTTPException(status_code=404, detail="User not found.")
-    if (target.email or "").strip().lower() in ADMIN_EMAILS:
-        raise HTTPException(status_code=400, detail="The main admin cannot be suspended.")
+    if is_main_admin_email(target.email):
+        raise HTTPException(status_code=400, detail="The main Super admin cannot be suspended.")
     target.suspended = bool(body.suspended)
     target.suspended_reason = (body.reason or "").strip()[:300] if body.suspended else None
     if body.suspended:
@@ -965,7 +1061,7 @@ def admin_suspend_user(
     return {"status": "ok", "userId": target.id, "suspended": bool(target.suspended)}
 
 
-# --- Jobs & pipeline monitor -----------------------------------------------
+# --- Jobs & pipeline monitor (All read; Super admin + Editor clear) --------
 
 
 @router.get("/jobs")
@@ -1063,7 +1159,7 @@ class _ClearJobBody(BaseModel):
 def admin_clear_job(
     body: _ClearJobBody,
     request: Request,
-    ctx: dict = Depends(require_admin_verified),
+    ctx: dict = Depends(require_admin_roles("superadmin", "editor")),
     db: Session = Depends(get_db),
 ) -> dict:
     if body.kind == "analysis":
@@ -1093,7 +1189,7 @@ def admin_clear_job(
     return {"status": "ok"}
 
 
-# --- AI & Editorial DNA ----------------------------------------------------
+# --- AI & live-editable Editorial DNA (All read; Super admin + Editor edit) -
 
 
 @router.get("/ai")
@@ -1107,6 +1203,7 @@ def admin_ai(
     flops = sum(1 for p in posts_rows if p.verdict == "flop")
     lessons = playbook.get_ai_lessons(limit=50)
     caps = capabilities()
+    dna_prompts, dna_meta = editorial_dna.get_all_prompts()
     return {
         "models": {
             "text": GEMINI_MODEL_TEXT,
@@ -1116,14 +1213,77 @@ def admin_ai(
         },
         "verdicts": {"hits": hits, "mids": mids, "flops": flops},
         "aiLessons": lessons,
-        "editorialDna": {
-            "core": editorial_dna.EDITORIAL_DNA_CORE,
-            "moments": editorial_dna.MOMENT_SELECTION_DNA,
-            "captions": editorial_dna.CAPTION_STYLE_DNA,
-            "post_copy": editorial_dna.POST_COPY_DNA,
-            "chat": editorial_dna.CHAT_EDITOR_DNA,
-            "review": editorial_dna.REVIEW_DIAGNOSIS_DNA,
-        },
+        "editorialDna": dna_prompts,
+        "editorialDnaMeta": dna_meta,
+    }
+
+
+class _DnaUpdateBody(BaseModel):
+    content: str
+
+
+@router.put("/ai/dna/{section}")
+def admin_update_dna(
+    section: str,
+    body: _DnaUpdateBody,
+    request: Request,
+    ctx: dict = Depends(require_admin_roles("superadmin", "editor")),
+    db: Session = Depends(get_db),
+) -> dict:
+    if section not in editorial_dna.DNA_SECTIONS:
+        raise HTTPException(status_code=404, detail="Unknown Editorial DNA section.")
+    try:
+        saved = editorial_dna.save_prompt(
+            section,
+            body.content,
+            updated_by=ctx["user"].email,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    record_audit(
+        db,
+        actor=ctx["user"],
+        action="ai_dna_updated",
+        target_type="editorial_dna",
+        target_id=section,
+        detail=f"Updated Editorial DNA '{section}' prompt ({len(saved['content'])} chars) and synced live with AI.",
+        request=request,
+    )
+    prompts, meta = editorial_dna.get_all_prompts()
+    return {
+        "status": "ok",
+        "section": section,
+        "editorialDna": prompts,
+        "editorialDnaMeta": meta,
+    }
+
+
+@router.delete("/ai/dna/{section}")
+def admin_reset_dna(
+    section: str,
+    request: Request,
+    ctx: dict = Depends(require_admin_roles("superadmin", "editor")),
+    db: Session = Depends(get_db),
+) -> dict:
+    if section not in editorial_dna.DNA_SECTIONS:
+        raise HTTPException(status_code=404, detail="Unknown Editorial DNA section.")
+    editorial_dna.reset_prompt(section)
+    record_audit(
+        db,
+        actor=ctx["user"],
+        action="ai_dna_reset",
+        target_type="editorial_dna",
+        target_id=section,
+        detail=f"Reset Editorial DNA '{section}' prompt to built-in default.",
+        request=request,
+    )
+    prompts, meta = editorial_dna.get_all_prompts()
+    return {
+        "status": "ok",
+        "section": section,
+        "editorialDna": prompts,
+        "editorialDnaMeta": meta,
     }
 
 
@@ -1131,7 +1291,7 @@ def admin_ai(
 def admin_delete_ai_lesson(
     index: int,
     request: Request,
-    ctx: dict = Depends(require_admin_verified),
+    ctx: dict = Depends(require_admin_roles("superadmin", "editor")),
     db: Session = Depends(get_db),
 ) -> dict:
     lessons = playbook.get_ai_lessons(limit=100)
@@ -1264,9 +1424,15 @@ class _CleanupBody(BaseModel):
 def admin_storage_cleanup(
     body: _CleanupBody,
     request: Request,
-    ctx: dict = Depends(require_admin_verified),
+    ctx: dict = Depends(require_admin_roles("superadmin", "editor")),
     db: Session = Depends(get_db),
 ) -> dict:
+    if body.target in ("orphans", "expired_accounts") and ctx["role"] != "superadmin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only Super admins can purge orphaned media or expired accounts.",
+        )
+
     removed_files = 0
     freed_bytes = 0
     purged_accounts = 0
@@ -1292,9 +1458,7 @@ def admin_storage_cleanup(
         action=f"storage_cleanup_{body.target}",
         target_type="storage",
         target_id=body.target,
-        detail=(
-            f"Removed {removed_files} files ({freed_bytes} bytes), purged {purged_accounts} expired accounts."
-        ),
+        detail=f"Removed {removed_files} files ({freed_bytes} bytes), purged {purged_accounts} expired accounts.",
         request=request,
     )
     updated = _scan_storage(db)
@@ -1308,12 +1472,12 @@ def admin_storage_cleanup(
     }
 
 
-# --- Audit log & notification delivery -------------------------------------
+# --- Audit log & notification delivery (Super admin only) ------------------
 
 
 @router.get("/audit")
 def admin_audit(
-    _ctx: dict = Depends(require_admin_verified),
+    _ctx: dict = Depends(require_admin_roles("superadmin")),
     db: Session = Depends(get_db),
 ) -> dict:
     logs_rows = (

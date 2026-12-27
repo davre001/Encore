@@ -1357,9 +1357,13 @@ export async function getAdminTeam(): Promise<import("@/types").AdminTeamData> {
   return handleResponse<import("@/types").AdminTeamData>(res);
 }
 
-export async function inviteAdmin(email: string): Promise<{
+export async function inviteAdmin(
+  email: string,
+  role: import("@/types").AdminRole = "editor",
+): Promise<{
   invite: import("@/types").AdminInviteRow;
   emailSent: boolean;
+  emailError?: string;
   message: string;
   inviteUrl?: string;
 }> {
@@ -1367,7 +1371,20 @@ export async function inviteAdmin(email: string): Promise<{
     method: "POST",
     credentials: "include",
     headers: adminHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify({ email }),
+    body: JSON.stringify({ email, role }),
+  });
+  return handleResponse(res);
+}
+
+export async function updateAdminRole(
+  userId: string,
+  role: import("@/types").AdminRole,
+): Promise<{ status: string; userId: string; role: import("@/types").AdminRole; roleLabel: string }> {
+  const res = await fetch(`${API}/admin/team/${encodeURIComponent(userId)}/role`, {
+    method: "PATCH",
+    credentials: "include",
+    headers: adminHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ role }),
   });
   return handleResponse(res);
 }
@@ -1468,6 +1485,46 @@ export async function getAdminAi(): Promise<import("@/types").AdminAiData> {
     headers: adminHeaders(),
   });
   return handleResponse<import("@/types").AdminAiData>(res);
+}
+
+export async function updateEditorialDna(
+  section: string,
+  content: string,
+): Promise<{
+  status: string;
+  section: string;
+  editorialDna: Record<string, string>;
+  editorialDnaMeta: Record<
+    string,
+    { isCustom: boolean; updatedBy: string; updatedAt: number | null }
+  >;
+}> {
+  const res = await fetch(`${API}/admin/ai/dna/${encodeURIComponent(section)}`, {
+    method: "PUT",
+    credentials: "include",
+    headers: adminHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ content }),
+  });
+  return handleResponse(res);
+}
+
+export async function resetEditorialDna(
+  section: string,
+): Promise<{
+  status: string;
+  section: string;
+  editorialDna: Record<string, string>;
+  editorialDnaMeta: Record<
+    string,
+    { isCustom: boolean; updatedBy: string; updatedAt: number | null }
+  >;
+}> {
+  const res = await fetch(`${API}/admin/ai/dna/${encodeURIComponent(section)}`, {
+    method: "DELETE",
+    credentials: "include",
+    headers: adminHeaders(),
+  });
+  return handleResponse(res);
 }
 
 export async function adminDeleteAiLesson(

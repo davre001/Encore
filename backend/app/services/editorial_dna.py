@@ -4,21 +4,19 @@ This module is the single source of truth for the filmmaker, video editor, and
 motion designer taste profile shared across all AI video analysis, on-video
 captioning, social post copy, chat, and performance-review pipelines.
 
-Confirmed preferences (Version 1.1):
-- Dialogue trimming: very aggressive (remove almost every pause and unnecessary
-  breath while protecting meaning and intelligibility).
-- Visual pacing: variable (fast and slow sections depending on the story).
-- On-video captions: minimal editorial (clean typography, mostly white text,
-  selective emphasis; distinct from social post copy).
-- Clip selection: balanced mix of strongest message or insight, most
-  entertaining or emotionally interesting moments, and strongest narrative.
-- Social publishing layer: think like a social media manager tailored to the
-  creator's niche, voice, search discovery, and platform conventions.
-
-Keep remaining unconfirmed details flexible (transitions/effects density, color
-grade, music approach, overall signature, fonts, and cuts-per-minute targets).
-Always adapt style to the project's intended emotion, audience, and purpose.
+Super admins and editors can customize any section from the Admin Console;
+saved overrides persist in PostgreSQL (with a local JSON mirror) and sync
+immediately into every AI prompt call.
 """
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+
+from ..config import DATA_DIR
 
 EDITORIAL_DNA_CORE = """
 You are Encore's core AI video editor. You edit with the taste, restraint, and
@@ -226,7 +224,7 @@ Operational requirements:
    their channel, bio, and source content. Do not make every creator sound like
    the same social media account.
 10. Optimize without keyword stuffing. Copy must read naturally to a human
-    while signaling the topic clearly to platform search and recommendations.
+    while signaling the topic clearly to platform search and recommendation.
 
 Quality-control rules:
 - When live trend or platform search data is unavailable, use evergreen niche
@@ -283,7 +281,8 @@ Speak in plain, everyday English like a trusted fellow editor. Never use
 marketing buzzwords or invent issues not supported by the actual footage and stats.
 """.strip()
 
-_TASK_BLOCKS = {
+DEFAULT_PROMPTS: dict[str, str] = {
+    "core": EDITORIAL_DNA_CORE,
     "moments": MOMENT_SELECTION_DNA,
     "captions": CAPTION_STYLE_DNA,
     "post_copy": POST_COPY_DNA,
@@ -291,10 +290,196 @@ _TASK_BLOCKS = {
     "review": REVIEW_DIAGNOSIS_DNA,
 }
 
+DNA_SECTIONS = tuple(DEFAULT_PROMPTS.keys())
+
+_LOCK = threading.RLock()
+_CACHE_TTL_S = 5.0
+_CACHE_AT = 0.0
+_CACHE_OVERRIDES: dict[str, dict] = {}
+_OVERRIDES_JSON = os.path.join(DATA_DIR, "editorial_dna_overrides.json")
+
+
+def _read_json_overrides() -> dict[str, dict]:
+    try:
+        with open(_OVERRIDES_JSON, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+        return raw if isinstance(raw, dict) else {}
+    except Exception:
+        return {}
+
+
+def _write_json_overrides(data: dict[str, dict]) -> None:
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        tmp = f"{_OVERRIDES_JSON}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False, indent=2)
+        os.replace(tmp, _OVERRIDES_JSON)
+    except Exception:
+        pass
+
+
+def clear_cache() -> None:
+    global _CACHE_AT, _CACHE_OVERRIDES
+    with _LOCK:
+        _CACHE_AT = 0.0
+        _CACHE_OVERRIDES = {}
+
+
+def _load_overrides(force: bool = False) -> dict[str, dict]:
+    global _CACHE_AT, _CACHE_OVERRIDES
+    now = time.monotonic()
+    with _LOCK:
+        if not force and _CACHE_AT > 0 and now - _CACHE_AT < _CACHE_TTL_S:
+            return dict(_CACHE_OVERRIDES)
+
+    loaded: dict[str, dict] = {}
+    db_ok = False
+    try:
+        from ..db import SessionLocal
+        from ..models.user import EditorialDnaOverride
+
+        with SessionLocal() as db:
+            rows = db.query(EditorialDnaOverride).all()
+            for row in rows:
+                if row.section in DEFAULT_PROMPTS and (row.content or "").strip():
+                    loaded[row.section] = {
+                        "content": row.content.strip(),
+                        "updatedBy": row.updated_by or "",
+                        "updatedAt": int(row.updated_at or 0),
+                    }
+        db_ok = True
+    except Exception:
+        db_ok = False
+
+    if not db_ok:
+        for sec, item in _read_json_overrides().items():
+            if sec in DEFAULT_PROMPTS and isinstance(item, dict) and str(item.get("content") or "").strip():
+                loaded[sec] = {
+                    "content": str(item["content"]).strip(),
+                    "updatedBy": str(item.get("updatedBy") or ""),
+                    "updatedAt": int(item.get("updatedAt") or 0),
+                }
+
+    with _LOCK:
+        _CACHE_OVERRIDES = loaded
+        _CACHE_AT = now
+        return dict(loaded)
+
+
+def get_prompt(section: str) -> str:
+    """Return the live prompt text for a section (DB override if set, else default)."""
+    if section not in DEFAULT_PROMPTS:
+        return DEFAULT_PROMPTS["core"]
+    overrides = _load_overrides()
+    override = overrides.get(section)
+    if override and override.get("content"):
+        return str(override["content"])
+    return DEFAULT_PROMPTS[section]
+
+
+def get_all_prompts() -> tuple[dict[str, str], dict[str, dict]]:
+    """Return (prompts_by_section, metadata_by_section) reflecting live overrides."""
+    overrides = _load_overrides(force=True)
+    prompts: dict[str, str] = {}
+    meta: dict[str, dict] = {}
+    for sec in DNA_SECTIONS:
+        ov = overrides.get(sec)
+        if ov and ov.get("content"):
+            prompts[sec] = str(ov["content"])
+            meta[sec] = {
+                "isCustom": True,
+                "updatedBy": ov.get("updatedBy") or "",
+                "updatedAt": int(ov.get("updatedAt") or 0),
+            }
+        else:
+            prompts[sec] = DEFAULT_PROMPTS[sec]
+            meta[sec] = {
+                "isCustom": False,
+                "updatedBy": "",
+                "updatedAt": None,
+            }
+    return prompts, meta
+
+
+def save_prompt(section: str, content: str, updated_by: str = "") -> dict:
+    """Persist an Editorial DNA override to PostgreSQL + JSON mirror and sync immediately."""
+    if section not in DEFAULT_PROMPTS:
+        raise ValueError(f"Unknown Editorial DNA section: {section}")
+    cleaned = (content or "").strip()
+    if len(cleaned) < 20:
+        raise ValueError("Prompt content must be at least 20 characters.")
+    if len(cleaned) > 20_000:
+        raise ValueError("Prompt content cannot exceed 20,000 characters.")
+
+    now_ms = int(time.time() * 1000)
+    try:
+        from ..db import SessionLocal
+        from ..models.user import EditorialDnaOverride
+
+        with SessionLocal() as db:
+            row = db.query(EditorialDnaOverride).filter(EditorialDnaOverride.section == section).first()
+            if row:
+                row.content = cleaned
+                row.updated_by = updated_by
+                row.updated_at = now_ms
+            else:
+                db.add(
+                    EditorialDnaOverride(
+                        section=section,
+                        content=cleaned,
+                        updated_by=updated_by,
+                        updated_at=now_ms,
+                    )
+                )
+            db.commit()
+    except Exception:
+        pass
+
+    mirror = _read_json_overrides()
+    mirror[section] = {"content": cleaned, "updatedBy": updated_by, "updatedAt": now_ms}
+    _write_json_overrides(mirror)
+    clear_cache()
+    return {
+        "section": section,
+        "content": cleaned,
+        "isCustom": True,
+        "updatedBy": updated_by,
+        "updatedAt": now_ms,
+    }
+
+
+def reset_prompt(section: str) -> dict:
+    """Remove an Editorial DNA override and restore the built-in default immediately."""
+    if section not in DEFAULT_PROMPTS:
+        raise ValueError(f"Unknown Editorial DNA section: {section}")
+    try:
+        from ..db import SessionLocal
+        from ..models.user import EditorialDnaOverride
+
+        with SessionLocal() as db:
+            db.query(EditorialDnaOverride).filter(EditorialDnaOverride.section == section).delete()
+            db.commit()
+    except Exception:
+        pass
+
+    mirror = _read_json_overrides()
+    if section in mirror:
+        mirror.pop(section, None)
+        _write_json_overrides(mirror)
+    clear_cache()
+    return {
+        "section": section,
+        "content": DEFAULT_PROMPTS[section],
+        "isCustom": False,
+        "updatedBy": "",
+        "updatedAt": None,
+    }
+
 
 def system_instruction_for(task: str = "core") -> str:
-    """Return the combined core Editorial DNA and task-specific system prompt."""
-    block = _TASK_BLOCKS.get(task)
-    if not block:
-        return EDITORIAL_DNA_CORE
-    return f"{EDITORIAL_DNA_CORE}\n\n{block}"
+    """Return the combined live core Editorial DNA and task-specific system prompt."""
+    core = get_prompt("core")
+    if task not in DEFAULT_PROMPTS or task == "core":
+        return core
+    return f"{core}\n\n{get_prompt(task)}"
