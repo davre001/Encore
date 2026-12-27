@@ -80,7 +80,9 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
       exchangeGitHubCode(ghCode)
         .then((session) => {
           signIn(session, true);
-          router.replace(session.user.onboarded ? "/home" : "/onboarding");
+          const nextRaw = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("next") : null;
+          const safeNext = nextRaw && nextRaw.startsWith("/") && !nextRaw.startsWith("//") ? nextRaw : null;
+          router.replace(safeNext || (session.user.onboarded ? "/home" : "/onboarding"));
         })
         .catch((err: unknown) => {
           setError(formatAuthError(err));
@@ -131,7 +133,9 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
     try {
       const session = await signInWithPasskey(email);
       signIn(session, true);
-      router.replace(session.user.onboarded ? "/home" : "/onboarding");
+      const nextRaw = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("next") : null;
+      const safeNext = nextRaw && nextRaw.startsWith("/") && !nextRaw.startsWith("//") ? nextRaw : null;
+      router.replace(safeNext || (session.user.onboarded ? "/home" : "/onboarding"));
     } catch (err: unknown) {
       setError(formatAuthError(err));
     } finally {
@@ -367,7 +371,9 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
                 verifyingOtpRef.current = false;
                 if (!session) return;
                 signIn(session, true);
-                router.replace(session.user.onboarded ? "/home" : "/onboarding");
+                const nextRaw = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("next") : null;
+                const safeNext = nextRaw && nextRaw.startsWith("/") && !nextRaw.startsWith("//") ? nextRaw : null;
+                router.replace(safeNext || (session.user.onboarded ? "/home" : "/onboarding"));
               }}
               onResend={() => {
                 void requestEmailCode(email.trim().toLowerCase()).catch(() => {});

@@ -55,6 +55,18 @@ AUTH_SECRET = (
 AUTH_TOKEN_TTL_SECONDS = int(os.getenv("AUTH_TOKEN_TTL_SECONDS", str(60 * 60 * 24 * 7)))
 SESSION_IDLE_TIMEOUT_SECONDS = int(float(os.getenv("SESSION_IDLE_TIMEOUT_MINUTES", "15")) * 60)
 
+# --- Admin ------------------------------------------------------------------
+MAIN_ADMIN_EMAIL = "davemode96@gmail.com"
+_raw_admin_emails = os.getenv("ADMIN_EMAILS", MAIN_ADMIN_EMAIL)
+ADMIN_EMAILS: set[str] = {
+    email.strip().lower()
+    for email in _raw_admin_emails.split(",")
+    if email.strip()
+} or {MAIN_ADMIN_EMAIL}
+ADMIN_EMAILS.add(MAIN_ADMIN_EMAIL)
+ADMIN_STEPUP_TTL_SECONDS = int(os.getenv("ADMIN_STEPUP_TTL_SECONDS", str(30 * 60)))
+ADMIN_INVITE_TTL_HOURS = int(os.getenv("ADMIN_INVITE_TTL_HOURS", "48"))
+
 # --- GitHub OAuth ----------------------------------------------------------
 GITHUB_CLIENT_ID = os.getenv("GITHUB_CLIENT_ID", "").strip()
 GITHUB_CLIENT_SECRET = os.getenv("GITHUB_CLIENT_SECRET", "").strip()

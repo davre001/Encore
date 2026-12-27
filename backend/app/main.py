@@ -22,6 +22,7 @@ from .db import init_db
 from .services.email import resend_configured, smtp_configured
 from .services import review_mailer, sessions
 from .routes import (
+    admin,
     analytics,
     auth,
     captions,
@@ -44,6 +45,10 @@ async def lifespan(_app: FastAPI):
 
     storage.ensure_dirs()
     init_db()
+    try:
+        admin.sync_bootstrap_admins()
+    except Exception:
+        pass
     try:
         sessions.migrate_legacy_json_sessions()
     except Exception:
@@ -90,7 +95,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["X-Analytics-Refreshing", "X-YouTube-Refreshing"],
+    expose_headers=["X-Analytics-Refreshing", "X-YouTube-Refreshing", "X-Admin-StepUp-Required"],
 )
 
 
@@ -128,3 +133,4 @@ app.include_router(youtube.router, prefix="/api/youtube", tags=["youtube"])
 app.include_router(analytics.router, prefix="/api/analytics", tags=["analytics"])
 app.include_router(mind.router, prefix="/api/mind", tags=["mind"])
 app.include_router(notifications.router, prefix="/api/notifications", tags=["notifications"])
+app.include_router(admin.router, prefix="/api/admin", tags=["admin"])

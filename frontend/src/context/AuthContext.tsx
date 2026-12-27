@@ -33,6 +33,7 @@ type AuthContextValue = {
   ready: boolean;
   signIn: (session: AuthSession, remember?: boolean) => void;
   updateUser: (partial: Partial<User>) => void;
+  refreshUser: () => void;
   signOut: () => void;
 };
 
@@ -114,7 +115,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         (prev.bio ?? "") === (nextUser.bio ?? "") &&
         (prev.experienceLevel ?? "new") === (nextUser.experienceLevel ?? "new") &&
         (prev.subscriberCount ?? 0) === (nextUser.subscriberCount ?? 0) &&
-        Boolean(prev.onboarded) === Boolean(nextUser.onboarded)
+        Boolean(prev.onboarded) === Boolean(nextUser.onboarded) &&
+        (prev.role ?? "user") === (nextUser.role ?? "user") &&
+        Boolean(prev.isAdmin) === Boolean(nextUser.isAdmin)
       ) {
         return prev;
       }
@@ -281,6 +284,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signOut = useCallback(() => {
     void api.logoutSession();
+    try {
+      sessionStorage.removeItem("encore.adminToken");
+    } catch {
+      /* ignore */
+    }
     setSessionExpired(false);
     setUser(null);
     setPasskeyPromptUser(null);
@@ -311,8 +319,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const value = useMemo(
-    () => ({ user, ready, signIn, updateUser, signOut }),
-    [user, ready, signIn, updateUser, signOut],
+    () => ({ user, ready, signIn, updateUser, refreshUser: applySessionCheck, signOut }),
+    [user, ready, signIn, updateUser, applySessionCheck, signOut],
   );
 
   return (

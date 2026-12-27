@@ -14,6 +14,7 @@ import {
   House,
   LogOut,
   Settings,
+  Shield,
   ShieldAlert,
   TrendingUp,
   User,
@@ -39,6 +40,7 @@ type NavKey =
   | "analytics"
   | "profile"
   | "notifications"
+  | "admin"
   | "settings";
 
 const links: {
@@ -78,6 +80,8 @@ function iconAnimationFor(key: NavKey, active: boolean) {
       return { scale: [1, 1.12, 1], y: [0, -2, 0] };
     case "notifications":
       return { rotate: [0, 16, -14, 10, -6, 0] };
+    case "admin":
+      return { scale: [1, 1.12, 1], y: [0, -2, 0] };
     case "settings":
       return { rotate: 90 };
   }
@@ -480,6 +484,14 @@ function NavbarContent() {
             </motion.span>
           </button>
 
+          {user?.isAdmin
+            ? renderItem({
+                key: "admin",
+                href: "/admin",
+                label: "Admin",
+                Icon: Shield,
+              })
+            : null}
           {tail.map(renderItem)}
         </nav>
       </div>

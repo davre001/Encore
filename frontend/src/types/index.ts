@@ -13,6 +13,8 @@ export type User = {
   experienceLevel?: ExperienceLevel;
   subscriberCount?: number;
   onboarded?: boolean;
+  role?: "user" | "admin" | "superadmin";
+  isAdmin?: boolean;
 };
 
 export type AuthSession = {
@@ -343,4 +345,192 @@ export type NotificationItem = {
 export type NotificationsResponse = {
   items: NotificationItem[];
   unreadCount: number;
+};
+
+// ---------------------------------------------------------------------------
+// Admin Operations Console
+// ---------------------------------------------------------------------------
+
+export type AdminAuthStatus = {
+  isAdmin: boolean;
+  role: "user" | "admin" | "superadmin";
+  isMainAdmin: boolean;
+  verified: boolean;
+  verifiedUntil: number | null;
+  method: string | null;
+  hasPasskey: boolean;
+  email: string;
+};
+
+export type AdminStepUpResponse = {
+  verified: boolean;
+  adminToken: string;
+  verifiedUntil: number;
+  method: string;
+};
+
+export type AdminMember = {
+  id: string;
+  email: string;
+  name: string;
+  picture?: string | null;
+  role: "admin" | "superadmin";
+  isMainAdmin: boolean;
+  createdAt: number;
+};
+
+export type AdminInviteRow = {
+  id: string;
+  email: string;
+  invitedByEmail: string;
+  status: "pending" | "accepted" | "rejected" | "revoked" | "expired";
+  expiresAt: number;
+  respondedAt: number | null;
+  createdAt: number;
+};
+
+export type AdminTeamData = {
+  admins: AdminMember[];
+  invites: AdminInviteRow[];
+};
+
+export type AdminInviteInfo = {
+  valid: boolean;
+  status: "pending" | "accepted" | "rejected" | "revoked" | "expired" | "invalid";
+  email: string;
+  invitedByEmail: string;
+  expiresAt: number;
+  createdAt: number;
+};
+
+export type AdminOverview = {
+  capabilities: {
+    ffmpeg: boolean;
+    ffprobe: boolean;
+    whisper: boolean;
+    minds: boolean;
+    gemini: boolean;
+    youtube: boolean;
+    email?: { resend: boolean; smtp: boolean };
+    databaseDialect?: string;
+  };
+  totals: {
+    totalUsers: number;
+    activeUsers7d: number;
+    deactivatedUsers: number;
+    suspendedUsers: number;
+    totalProjects: number;
+    totalVideos: number;
+    totalPosts: number;
+    totalViews: number;
+    hits: number;
+    mids: number;
+    flops: number;
+    hitRate: number;
+    storageBytes: number;
+  };
+  posts: Array<AnalyticsPostItem & { userId?: string | null }>;
+  signups: Array<{ createdAt: number }>;
+};
+
+export type AdminUserRow = {
+  id: string;
+  email: string;
+  name: string;
+  picture?: string | null;
+  niche: string;
+  experienceLevel: string;
+  subscriberCount: number;
+  role: "user" | "admin" | "superadmin";
+  isAdmin: boolean;
+  isMainAdmin: boolean;
+  youtubeConnected: boolean;
+  youtubeChannelTitle?: string | null;
+  projectCount: number;
+  postCount: number;
+  activeSessionCount: number;
+  deactivatedAt: number | null;
+  deletionScheduledAt: number | null;
+  suspended: boolean;
+  suspendedReason?: string | null;
+  authProvider: string;
+  createdAt: number;
+};
+
+export type AdminJobRow = {
+  kind: "analysis" | "caption" | "publish" | "progress";
+  id: string;
+  stage: string;
+  message: string;
+  progress: number | null;
+  errorType: string | null;
+  done: boolean;
+  updatedAt: number;
+};
+
+export type AdminJobsData = {
+  jobs: AdminJobRow[];
+  summary: {
+    total: number;
+    running: number;
+    completed: number;
+    failed: number;
+    errorTypes: Record<string, number>;
+  };
+};
+
+export type AdminAiData = {
+  models: {
+    text: string;
+    video: string;
+    geminiEnabled: boolean;
+    mindsEnabled: boolean;
+  };
+  verdicts: {
+    hits: number;
+    mids: number;
+    flops: number;
+  };
+  aiLessons: string[];
+  editorialDna: Record<string, string>;
+};
+
+export type AdminStorageData = {
+  uploadBytes: number;
+  dataBytes: number;
+  sourceBytes: number;
+  sourceCount: number;
+  proxyBytes: number;
+  proxyCount: number;
+  clipBytes: number;
+  clipCount: number;
+  orphanBytes: number;
+  orphanCount: number;
+  expiredAccounts: number;
+};
+
+export type AdminAuditLogRow = {
+  id: string;
+  actorUserId?: string | null;
+  actorEmail: string;
+  action: string;
+  targetType: string;
+  targetId: string;
+  detail: string;
+  ip: string;
+  createdAt: number;
+};
+
+export type AdminAuditData = {
+  logs: AdminAuditLogRow[];
+  delivery: {
+    notificationsByKind: Record<string, number>;
+    reviewEmailsSent: number;
+    recentReviewEmails: Array<{
+      id: string;
+      title: string;
+      verdict: string;
+      sentAt: number;
+    }>;
+  };
 };

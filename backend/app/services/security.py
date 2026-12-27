@@ -9,7 +9,7 @@ import re
 import time
 from typing import Any, Tuple
 
-from ..config import AUTH_SECRET, AUTH_TOKEN_TTL_SECONDS
+from ..config import ADMIN_STEPUP_TTL_SECONDS, AUTH_SECRET, AUTH_TOKEN_TTL_SECONDS
 
 ITERATIONS = 200_000
 COMMON_GENERIC_PASSWORDS = {
@@ -78,6 +78,41 @@ def verify_access_token(token: str) -> dict[str, Any] | None:
         return payload
     except Exception:
         return None
+
+
+def create_admin_stepup_token(
+    user_id: str,
+    session_id: str | None = None,
+    method: str = "otp",
+) -> tuple[str, int]:
+    """Create a short-lived HS256 JWT granting verified admin access.
+
+    Returns (token, expires_at_ms).
+    """
+    now = int(time.time())
+    exp = now + ADMIN_STEPUP_TTL_SECONDS
+    header = {"alg": "HS256", "typ": "JWT"}
+    payload: dict[str, Any] = {
+        "sub": user_id,
+        "scope": "admin_stepup",
+        "method": method,
+        "iat": now,
+        "exp": exp,
+    }
+    if session_id:
+        payload["sid"] = session_id
+    encoded_header = _b64url_encode(json.dumps(header, separators=(",", ":")).encode("utf-8"))
+    encoded_payload = _b64url_encode(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
+    signing_input = f"{encoded_header}.{encoded_payload}"
+    return f"{signing_input}.{_sign(signing_input)}", exp * 1000
+
+
+def verify_admin_stepup_token(token: str) -> dict[str, Any] | None:
+    """Verify an admin step-up token and ensure its scope matches."""
+    payload = verify_access_token(token)
+    if not payload or payload.get("scope") != "admin_stepup":
+        return None
+    return payload
 
 
 def hash_password(password: str) -> str:

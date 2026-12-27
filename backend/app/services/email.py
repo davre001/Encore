@@ -473,3 +473,85 @@ def send_account_deactivation_code(to_email: str, code: str) -> bool:
     </html>
     """
     return _send_email(to_email, subject, text_body, html_body)
+
+
+def send_admin_stepup_code(to_email: str, code: str) -> bool:
+    """Send a 6-digit verification code for entering the Encore Admin Console."""
+    subject = f"{code} is your Encore admin verification code"
+    text_body = (
+        f"Hello,\n\n"
+        f"Use the 6-digit code below to verify your Encore Admin session:\n\n"
+        f"{code}\n\n"
+        f"This code expires in 10 minutes. Once verified, your admin session remains unlocked for 30 minutes.\n\n"
+        f"If you did not request admin access, sign out of your sessions and change your password right away.\n\n"
+        f"The Encore Team"
+    )
+    html_body = f"""
+    <!DOCTYPE html>
+    <html>
+      <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #000000; color: #f4f4f5; padding: 24px;">
+        <div style="max-width: 480px; margin: 0 auto; background: #0d0d0f; border: 1px solid #27272a; border-radius: 16px; padding: 32px;">
+          <h2 style="margin-top: 0; color: #ffffff;">Verify admin session</h2>
+          <p style="color: #a1a1aa; font-size: 14px; line-height: 1.5;">
+            Enter the 6-digit verification code below to unlock the Encore Admin Console:
+          </p>
+          <div style="background: #18181b; border: 1px solid #27272a; border-radius: 12px; padding: 16px; text-align: center; margin: 24px 0;">
+            <span style="font-size: 32px; font-weight: 700; letter-spacing: 6px; color: #ffffff;">{code}</span>
+          </div>
+          <p style="color: #71717a; font-size: 12px; margin-top: 16px;">
+            This code expires in 10 minutes. If you did not request this, sign out of your active sessions and update your password immediately.
+          </p>
+        </div>
+      </body>
+    </html>
+    """
+    return _send_email(to_email, subject, text_body, html_body)
+
+
+def send_admin_invite_email(
+    to_email: str,
+    inviter_email: str,
+    invite_url: str,
+    expires_hours: int = 48,
+) -> bool:
+    """Send an admin invitation email directing the recipient to a secure link to accept or reject."""
+    subject = "Encore Admin access invitation"
+    text_body = (
+        f"Hello,\n\n"
+        f"{inviter_email} has invited you to become an admin on Encore.\n\n"
+        f"Click the link below to accept or reject admin access:\n\n"
+        f"{invite_url}\n\n"
+        f"You will review this invitation on a secure Encore page before any access is granted. "
+        f"This link expires in {expires_hours} hours.\n\n"
+        f"If you were not expecting this invitation, open the link to reject it or ignore this email.\n\n"
+        f"The Encore Team"
+    )
+    html_body = f"""
+    <!DOCTYPE html>
+    <html>
+      <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #000000; color: #f4f4f5; padding: 24px;">
+        <div style="max-width: 500px; margin: 0 auto; background: #0d0d0f; border: 1px solid #27272a; border-radius: 16px; padding: 32px;">
+          <h2 style="margin-top: 0; color: #ffffff;">Encore Admin invitation</h2>
+          <p style="color: #a1a1aa; font-size: 14px; line-height: 1.6;">
+            <strong style="color: #ffffff;">{inviter_email}</strong> has invited you to join Encore as an admin.
+          </p>
+          <p style="color: #a1a1aa; font-size: 14px; line-height: 1.6;">
+            Click the link below to accept or reject admin access:
+          </p>
+          <p style="margin: 26px 0; text-align: center;">
+            <a href="{invite_url}" style="display:inline-block;padding:12px 24px;border-radius:10px;background:#ffffff;color:#000000;text-decoration:none;font-weight:600;font-size:15px;">
+              Review invitation
+            </a>
+          </p>
+          <p style="color: #a1a1aa; font-size: 12px; word-break: break-all;">
+            Or copy and paste this link into your browser:<br />
+            <a href="{invite_url}" style="color: #e4e4e7;">{invite_url}</a>
+          </p>
+          <p style="color: #71717a; font-size: 12px; margin-top: 20px;">
+            This secure link expires in {expires_hours} hours. No admin access is granted unless you explicitly accept on Encore.
+          </p>
+        </div>
+      </body>
+    </html>
+    """
+    return _send_email(to_email, subject, text_body, html_body)

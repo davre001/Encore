@@ -303,6 +303,8 @@ class UserResponse(CamelModel):
     subscriber_count: int = 0
     onboarded: bool = False
     auth_provider: str = "local"
+    role: str = "user"
+    is_admin: bool = False
     created_at: int
 
 

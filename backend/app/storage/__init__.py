@@ -235,6 +235,11 @@ def save_youtube_connection(user_id: str, record: dict) -> dict:
     return saved
 
 
+def list_youtube_connections() -> list[dict]:
+    with _LOCK:
+        return _read("youtube_connections")
+
+
 def delete_youtube_connection(user_id: str, *, expected_refresh_token: Optional[str] = None) -> None:
     with _LOCK:
         rows = [
@@ -259,6 +264,11 @@ def save_analysis_status(video_id: str, status: dict) -> dict:
         rows.append(record)
         _write("analysis_status", rows)
     return record
+
+
+def list_analysis_statuses() -> list[dict]:
+    with _LOCK:
+        return _read("analysis_status")
 
 
 def get_analysis_status(video_id: str) -> Optional[dict]:
@@ -303,6 +313,11 @@ def save_publish_job(clip_id: str, job: dict) -> dict:
     return record
 
 
+def list_publish_jobs() -> list[dict]:
+    with _LOCK:
+        return _read("publish_jobs")
+
+
 def get_publish_job(clip_id: str) -> Optional[dict]:
     rows = _list_by("publish_jobs", "clipId", clip_id)
     return rows[-1] if rows else None
@@ -328,6 +343,11 @@ def save_caption_job(clip_id: str, job: dict) -> dict:
         rows.append(record)
         _write("caption_jobs", rows)
     return record
+
+
+def list_caption_jobs() -> list[dict]:
+    with _LOCK:
+        return _read("caption_jobs")
 
 
 def get_caption_job(clip_id: str) -> Optional[dict]:
@@ -367,6 +387,11 @@ def list_clips(video_id: str) -> list[dict]:
     return _list_by("clips", "videoId", video_id)
 
 
+def list_all_clips() -> list[dict]:
+    with _LOCK:
+        return _read("clips")
+
+
 def update_clip(clip_id: str, patch: dict) -> Optional[dict]:
     return _update("clips", clip_id, patch)
 
@@ -382,6 +407,11 @@ def get_post(post_id: str) -> Optional[dict]:
 
 def list_posts(video_id: str) -> list[dict]:
     return _list_by("posts", "videoId", video_id)
+
+
+def list_all_posts() -> list[dict]:
+    with _LOCK:
+        return _read("posts")
 
 
 def update_post(post_id: str, patch: dict) -> Optional[dict]:

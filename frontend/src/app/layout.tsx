@@ -13,6 +13,7 @@ import "@/styles/settings.css";
 import "@/styles/profile.css";
 import "@/styles/home.css";
 import "@/styles/history.css";
+import "@/styles/admin.css";
 import "@/styles/motion.css";
 import "@/styles/app-theme.css";
 

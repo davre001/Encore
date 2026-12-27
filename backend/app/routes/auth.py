@@ -25,7 +25,7 @@ from ..config import (
 )
 from .. import storage
 from ..db import SessionLocal, get_db
-from ..dependencies import SESSION_COOKIE_NAME, get_auth_claims, get_user_id
+from ..dependencies import SESSION_COOKIE_NAME, get_auth_claims, get_user_id, resolve_admin_role
 from ..models.schemas import (
     AuthResponse,
     ChangePasswordConfirm,
@@ -207,11 +207,46 @@ def _ensure_existing_user_onboarded(db: Session, user: User) -> None:
         db.refresh(user)
 
 
+def _ensure_not_suspended(user: User) -> None:
+    if bool(getattr(user, "suspended", False)):
+        reason = (getattr(user, "suspended_reason", None) or "").strip()
+        detail = f"This account has been suspended. {reason}".strip() if reason else "This account has been suspended."
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=detail,
+        )
+
+
+def _user_response(user: User, db: Session | None = None) -> UserResponse:
+    if db is not None:
+        is_admin, role = resolve_admin_role(user, db)
+    else:
+        with SessionLocal() as tmp_db:
+            is_admin, role = resolve_admin_role(user, tmp_db)
+    return UserResponse(
+        id=user.id,
+        email=user.email,
+        name=user.name,
+        picture=user.picture,
+        handle=user.handle,
+        niche=user.niche,
+        bio=user.bio,
+        experience_level=(user.experience_level if user.experience_level in ("new", "intermediate", "expert") else "new"),
+        subscriber_count=int(user.subscriber_count or 0),
+        onboarded=bool(user.onboarded),
+        auth_provider=user.auth_provider,
+        role=role,
+        is_admin=is_admin,
+        created_at=user.created_at,
+    )
+
+
 def _auth_response(
     user: User,
     request: Request | None = None,
     response: Response | None = None,
 ) -> AuthResponse:
+    _ensure_not_suspended(user)
     sid = None
     if request is not None:
         ip = _client_ip(request)
@@ -232,20 +267,7 @@ def _auth_response(
 
     token = create_access_token(user.id, session_id=sid)
     _set_session_cookie(response, token)
-    profile = UserResponse(
-        id=user.id,
-        email=user.email,
-        name=user.name,
-        picture=user.picture,
-        handle=user.handle,
-        niche=user.niche,
-        bio=user.bio,
-        experience_level=(user.experience_level if user.experience_level in ("new", "intermediate", "expert") else "new"),
-        subscriber_count=int(user.subscriber_count or 0),
-        onboarded=bool(user.onboarded),
-        auth_provider=user.auth_provider,
-        created_at=user.created_at,
-    )
+    profile = _user_response(user)
     return AuthResponse(user=profile, access_token=token)
 
 
@@ -321,6 +343,7 @@ def signin(
             detail="Invalid email or password.",
         )
 
+    _ensure_not_suspended(user)
     _reactivate_if_deactivated(db, user)
     _ensure_existing_user_onboarded(db, user)
     return _auth_response(user, request, response)
@@ -344,6 +367,7 @@ def google_auth(
     user = _find_user_by_email(db, email)
 
     if user:
+        _ensure_not_suspended(user)
         # Existing user: update avatar if newly available and skip onboarding
         changed = False
         if body.picture and not user.picture:
@@ -406,21 +430,9 @@ def get_session_status(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Account is deactivated. Sign in to reactivate.",
         )
+    _ensure_not_suspended(user)
     return {
-        "user": UserResponse(
-            id=user.id,
-            email=user.email,
-            name=user.name,
-            picture=user.picture,
-            handle=user.handle,
-            niche=user.niche,
-            bio=user.bio,
-            experience_level=(user.experience_level if user.experience_level in ("new", "intermediate", "expert") else "new"),
-            subscriber_count=int(user.subscriber_count or 0),
-            onboarded=bool(user.onboarded),
-            auth_provider=user.auth_provider,
-            created_at=user.created_at,
-        ).model_dump(by_alias=True),
+        "user": _user_response(user, db).model_dump(by_alias=True),
         "idleTimeoutSeconds": SESSION_IDLE_TIMEOUT_SECONDS,
     }
 
@@ -503,20 +515,7 @@ def update_profile(
             analytics_routes._ANALYTICS_CACHE.pop(key, None)
     except Exception:
         pass
-    return UserResponse(
-        id=user.id,
-        email=user.email,
-        name=user.name,
-        picture=user.picture,
-        handle=user.handle,
-        niche=user.niche,
-        bio=user.bio,
-        experience_level=(user.experience_level if user.experience_level in ("new", "intermediate", "expert") else "new"),
-        subscriber_count=int(user.subscriber_count or 0),
-        onboarded=bool(user.onboarded),
-        auth_provider=user.auth_provider,
-        created_at=user.created_at,
-    )
+    return _user_response(user, db)
 
 
 class _DeactivateRequestCodeBody(BaseModel):
@@ -1277,6 +1276,7 @@ def passkey_login_verify(
     if not user:
         raise HTTPException(status_code=404, detail="User account not found.")
 
+    _ensure_not_suspended(user)
     _reactivate_if_deactivated(db, user)
     passkeys.touch_passkey(body.credentialId)
     return _auth_response(user, request, response)
@@ -1346,6 +1346,7 @@ def verify_email_code(
 
     user = _find_user_by_email(db, email)
     if user:
+        _ensure_not_suspended(user)
         _reactivate_if_deactivated(db, user)
         _ensure_existing_user_onboarded(db, user)
     else:
@@ -1431,6 +1432,7 @@ def verify_magic_link(
 
     user = _find_user_by_email(db, email)
     if user:
+        _ensure_not_suspended(user)
         _reactivate_if_deactivated(db, user)
         _ensure_existing_user_onboarded(db, user)
     else:

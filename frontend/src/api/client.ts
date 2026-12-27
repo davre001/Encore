@@ -278,7 +278,7 @@ export async function getVideo(videoId: string, recovery?: RecoveryOptions): Pro
   return recovery ? withNetworkRecovery(read, recovery) : read();
 }
 
-/** Same-origin URL for the original take file — used to resume playback. */
+/** Same-origin URL for the original take file â€” used to resume playback. */
 export function videoFileUrl(videoId: string): string {
   return `${API}/videos/${encodeURIComponent(videoId)}/file${authTokenParam()}`;
 }
@@ -1195,6 +1195,10 @@ export async function markNotificationRead(
   return handleResponse<{ ok: boolean; unreadCount: number }>(res);
 }
 
+
+
+
+
 export async function markAllNotificationsRead(): Promise<{
   ok: boolean;
   unreadCount: number;
@@ -1206,6 +1210,8 @@ export async function markAllNotificationsRead(): Promise<{
   });
   return handleResponse<{ ok: boolean; unreadCount: number }>(res);
 }
+
+
 
 export async function deleteNotification(
   notificationId: string,
@@ -1219,4 +1225,291 @@ export async function deleteNotification(
     },
   );
   return handleResponse<{ ok: boolean; unreadCount: number }>(res);
+}
+
+// ---------------------------------------------------------------------------
+// Admin Operations Console & Invite Flow
+// ---------------------------------------------------------------------------
+
+const ADMIN_TOKEN_KEY = "encore.adminToken";
+
+export function getStoredAdminToken(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.sessionStorage.getItem(ADMIN_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredAdminToken(token: string | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (token) window.sessionStorage.setItem(ADMIN_TOKEN_KEY, token);
+    else window.sessionStorage.removeItem(ADMIN_TOKEN_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
+function adminHeaders(extra: Record<string, string> = {}): Record<string, string> {
+  const token = getStoredAdminToken();
+  return {
+    ...userHeaders(),
+    ...(token ? { "X-Admin-Token": token } : {}),
+    ...extra,
+  };
+}
+
+export async function getAdminAuthStatus(): Promise<import("@/types").AdminAuthStatus> {
+  const res = await fetch(`${API}/admin/auth/status`, {
+    credentials: "include",
+    headers: adminHeaders(),
+  });
+  return handleResponse<import("@/types").AdminAuthStatus>(res);
+}
+
+export async function requestAdminOtp(): Promise<{ message: string }> {
+  const res = await fetch(`${API}/admin/auth/otp/request`, {
+    method: "POST",
+    credentials: "include",
+    headers: adminHeaders(),
+  });
+  return handleResponse<{ message: string }>(res);
+}
+
+export async function verifyAdminOtp(
+  code: string,
+): Promise<import("@/types").AdminStepUpResponse> {
+  const res = await fetch(`${API}/admin/auth/otp/verify`, {
+    method: "POST",
+    credentials: "include",
+    headers: adminHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ code }),
+  });
+  const data = await handleResponse<import("@/types").AdminStepUpResponse>(res);
+  if (data.adminToken) setStoredAdminToken(data.adminToken);
+  return data;
+}
+
+export async function getAdminPasskeyOptions(): Promise<any> {
+  const res = await fetch(`${API}/admin/auth/passkey/options`, {
+    method: "POST",
+    credentials: "include",
+    headers: adminHeaders(),
+  });
+  return handleResponse<any>(res);
+}
+
+export async function verifyAdminPasskey(payload: {
+  credentialId: string;
+  clientDataJSON: string;
+}): Promise<import("@/types").AdminStepUpResponse> {
+  const res = await fetch(`${API}/admin/auth/passkey/verify`, {
+    method: "POST",
+    credentials: "include",
+    headers: adminHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify(payload),
+  });
+  const data = await handleResponse<import("@/types").AdminStepUpResponse>(res);
+  if (data.adminToken) setStoredAdminToken(data.adminToken);
+  return data;
+}
+
+export async function lockAdminSession(): Promise<{ locked: boolean }> {
+  const res = await fetch(`${API}/admin/auth/lock`, {
+    method: "POST",
+    credentials: "include",
+    headers: adminHeaders(),
+  });
+  setStoredAdminToken(null);
+  return handleResponse<{ locked: boolean }>(res);
+}
+
+export async function inspectAdminInvite(
+  token: string,
+): Promise<import("@/types").AdminInviteInfo> {
+  const res = await fetch(
+    `${API}/admin/invites/inspect?token=${encodeURIComponent(token)}`,
+    { credentials: "include" },
+  );
+  return handleResponse<import("@/types").AdminInviteInfo>(res);
+}
+
+export async function respondAdminInvite(
+  token: string,
+  decision: "accept" | "reject",
+): Promise<{ status: string; role: string; message: string }> {
+  const res = await fetch(`${API}/admin/invites/respond`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json", ...userHeaders() },
+    body: JSON.stringify({ token, decision }),
+  });
+  return handleResponse<{ status: string; role: string; message: string }>(res);
+}
+
+export async function getAdminTeam(): Promise<import("@/types").AdminTeamData> {
+  const res = await fetch(`${API}/admin/team`, {
+    credentials: "include",
+    headers: adminHeaders(),
+  });
+  return handleResponse<import("@/types").AdminTeamData>(res);
+}
+
+export async function inviteAdmin(email: string): Promise<{
+  invite: import("@/types").AdminInviteRow;
+  emailSent: boolean;
+  message: string;
+  inviteUrl?: string;
+}> {
+  const res = await fetch(`${API}/admin/team/invite`, {
+    method: "POST",
+    credentials: "include",
+    headers: adminHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ email }),
+  });
+  return handleResponse(res);
+}
+
+export async function revokeAdminInvite(inviteId: string): Promise<{ status: string }> {
+  const res = await fetch(`${API}/admin/team/invites/${encodeURIComponent(inviteId)}`, {
+    method: "DELETE",
+    credentials: "include",
+    headers: adminHeaders(),
+  });
+  return handleResponse(res);
+}
+
+export async function removeAdmin(userId: string): Promise<{ status: string }> {
+  const res = await fetch(`${API}/admin/team/${encodeURIComponent(userId)}`, {
+    method: "DELETE",
+    credentials: "include",
+    headers: adminHeaders(),
+  });
+  return handleResponse(res);
+}
+
+export async function getAdminOverview(): Promise<import("@/types").AdminOverview> {
+  const res = await fetch(`${API}/admin/overview`, {
+    credentials: "include",
+    headers: adminHeaders(),
+  });
+  return handleResponse<import("@/types").AdminOverview>(res);
+}
+
+export async function getAdminUsers(
+  q = "",
+): Promise<{ users: import("@/types").AdminUserRow[]; total: number }> {
+  const qs = q.trim() ? `?q=${encodeURIComponent(q.trim())}` : "";
+  const res = await fetch(`${API}/admin/users${qs}`, {
+    credentials: "include",
+    headers: adminHeaders(),
+  });
+  return handleResponse(res);
+}
+
+export async function adminRevokeUserSessions(userId: string): Promise<{ status: string }> {
+  const res = await fetch(`${API}/admin/users/${encodeURIComponent(userId)}/revoke-sessions`, {
+    method: "POST",
+    credentials: "include",
+    headers: adminHeaders(),
+  });
+  return handleResponse(res);
+}
+
+export async function adminReactivateUser(userId: string): Promise<{ status: string }> {
+  const res = await fetch(`${API}/admin/users/${encodeURIComponent(userId)}/reactivate`, {
+    method: "POST",
+    credentials: "include",
+    headers: adminHeaders(),
+  });
+  return handleResponse(res);
+}
+
+export async function adminSuspendUser(
+  userId: string,
+  suspended: boolean,
+  reason = "",
+): Promise<{ status: string; suspended: boolean }> {
+  const res = await fetch(`${API}/admin/users/${encodeURIComponent(userId)}/suspend`, {
+    method: "POST",
+    credentials: "include",
+    headers: adminHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ suspended, reason }),
+  });
+  return handleResponse(res);
+}
+
+export async function getAdminJobs(): Promise<import("@/types").AdminJobsData> {
+  const res = await fetch(`${API}/admin/jobs`, {
+    credentials: "include",
+    headers: adminHeaders(),
+  });
+  return handleResponse<import("@/types").AdminJobsData>(res);
+}
+
+export async function adminClearJob(
+  kind: "analysis" | "caption" | "publish" | "progress",
+  id: string,
+): Promise<{ status: string }> {
+  const res = await fetch(`${API}/admin/jobs/clear`, {
+    method: "POST",
+    credentials: "include",
+    headers: adminHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ kind, id }),
+  });
+  return handleResponse(res);
+}
+
+export async function getAdminAi(): Promise<import("@/types").AdminAiData> {
+  const res = await fetch(`${API}/admin/ai`, {
+    credentials: "include",
+    headers: adminHeaders(),
+  });
+  return handleResponse<import("@/types").AdminAiData>(res);
+}
+
+export async function adminDeleteAiLesson(
+  index: number,
+): Promise<{ status: string; aiLessons: string[] }> {
+  const res = await fetch(`${API}/admin/ai/lessons/${index}`, {
+    method: "DELETE",
+    credentials: "include",
+    headers: adminHeaders(),
+  });
+  return handleResponse(res);
+}
+
+export async function getAdminStorage(): Promise<import("@/types").AdminStorageData> {
+  const res = await fetch(`${API}/admin/storage`, {
+    credentials: "include",
+    headers: adminHeaders(),
+  });
+  return handleResponse<import("@/types").AdminStorageData>(res);
+}
+
+export async function adminCleanupStorage(
+  target: "proxies" | "orphans" | "expired_accounts",
+): Promise<{
+  removedFiles: number;
+  freedBytes: number;
+  purgedAccounts: number;
+  storage: import("@/types").AdminStorageData;
+}> {
+  const res = await fetch(`${API}/admin/storage/cleanup`, {
+    method: "POST",
+    credentials: "include",
+    headers: adminHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ target }),
+  });
+  return handleResponse(res);
+}
+
+export async function getAdminAudit(): Promise<import("@/types").AdminAuditData> {
+  const res = await fetch(`${API}/admin/audit`, {
+    credentials: "include",
+    headers: adminHeaders(),
+  });
+  return handleResponse<import("@/types").AdminAuditData>(res);
 }

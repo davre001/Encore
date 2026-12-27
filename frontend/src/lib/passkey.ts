@@ -127,3 +127,42 @@ export async function signInWithPasskey(email?: string): Promise<AuthSession> {
     clientDataJSON: bufferToB64url(response.clientDataJSON),
   });
 }
+
+/** Complete admin step-up verification using a registered passkey. */
+export async function verifyAdminPasskeyStepUp() {
+  if (!supportsPasskeys()) {
+    throw createHttpError(501);
+  }
+  const opts = await api.getAdminPasskeyOptions();
+  const publicKey: PublicKeyCredentialRequestOptions = {
+    challenge: b64urlToBuffer(opts.challenge),
+    rpId: opts.rpId,
+    timeout: opts.timeout ?? 60000,
+    userVerification: (opts.userVerification as UserVerificationRequirement) ?? "preferred",
+    allowCredentials: (opts.allowCredentials ?? []).map((c: { id: string; type: PublicKeyCredentialType }) => ({
+      id: b64urlToBuffer(c.id),
+      type: c.type,
+    })),
+  };
+
+  let credential: PublicKeyCredential | null;
+  try {
+    credential = (await navigator.credentials.get({
+      publicKey,
+    })) as PublicKeyCredential | null;
+  } catch (err) {
+    if (isCanceledAuthError(err)) {
+      throw createCanceledError();
+    }
+    throw err;
+  }
+  if (!credential) {
+    throw createCanceledError();
+  }
+
+  const response = credential.response as AuthenticatorAssertionResponse;
+  return api.verifyAdminPasskey({
+    credentialId: bufferToB64url(credential.rawId),
+    clientDataJSON: bufferToB64url(response.clientDataJSON),
+  });
+}

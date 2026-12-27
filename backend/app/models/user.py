@@ -30,6 +30,9 @@ class User(Base):
     ai_permission_mode = Column(String, nullable=True)
     last_review_email_at = Column(BigInteger, nullable=True)
     sessions_revoked_before = Column(BigInteger, nullable=True)
+    role = Column(String, nullable=False, default="user")
+    suspended = Column(Boolean, nullable=False, default=False)
+    suspended_reason = Column(Text, nullable=True)
 
     def check_password(self, password: str) -> bool:
         """Check plain password against stored hash."""
@@ -263,4 +266,40 @@ class ClipRecord(Base):
     user_id = Column(String, nullable=True, index=True)
     data_json = Column(Text, nullable=False, default="{}")
     updated_at = Column(BigInteger, nullable=False, default=lambda: int(time.time() * 1000))
+
+
+class AdminInvite(Base):
+    __tablename__ = "admin_invites"
+
+    id = Column(String, primary_key=True, index=True)
+    token_hash = Column(String, unique=True, index=True, nullable=False)
+    email = Column(String, index=True, nullable=False)
+    invited_by_user_id = Column(String, nullable=True)
+    invited_by_email = Column(String, nullable=False, default="")
+    status = Column(String, nullable=False, default="pending")  # pending | accepted | rejected | revoked | expired
+    expires_at = Column(BigInteger, nullable=False)
+    responded_at = Column(BigInteger, nullable=True)
+    created_at = Column(BigInteger, nullable=False, default=lambda: int(time.time() * 1000))
+
+    @classmethod
+    def new_id(cls) -> str:
+        return f"ainv_{uuid.uuid4().hex[:10]}"
+
+
+class AdminAuditLog(Base):
+    __tablename__ = "admin_audit_logs"
+
+    id = Column(String, primary_key=True, index=True)
+    actor_user_id = Column(String, nullable=True, index=True)
+    actor_email = Column(String, nullable=False, default="")
+    action = Column(String, nullable=False, index=True)
+    target_type = Column(String, nullable=False, default="")
+    target_id = Column(String, nullable=False, default="")
+    detail = Column(Text, nullable=False, default="")
+    ip = Column(String, nullable=False, default="Unknown")
+    created_at = Column(BigInteger, nullable=False, default=lambda: int(time.time() * 1000))
+
+    @classmethod
+    def new_id(cls) -> str:
+        return f"alog_{uuid.uuid4().hex[:10]}"
 
