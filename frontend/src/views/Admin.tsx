@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   Activity,
   CheckCircle2,
@@ -14,12 +15,12 @@ import {
   RotateCcw,
   Save,
   Shield,
-  ShieldAlert,
   Trash2,
   UserPlus,
   Users,
 } from "lucide-react";
 import * as api from "@/api/client";
+import { useAuth } from "@/context/AuthContext";
 import { DominoCode } from "@/components/ui/domino-code";
 import { Spokes } from "@/components/ui/spokes";
 import { AdminBarChart, AdminLineChart } from "@/components/charts/AdminAnalyticsCharts";
@@ -128,10 +129,49 @@ function roleLabelFor(role: string, isMainAdmin?: boolean): string {
   return "Creator";
 }
 
+function AdminAvatar({
+  picture,
+  name,
+  email,
+}: {
+  picture?: string | null;
+  name?: string | null;
+  email?: string | null;
+}) {
+  const [imgError, setImgError] = useState(false);
+  const label = (name || email || "?").trim();
+  const initial = label.charAt(0).toUpperCase() || "?";
+
+  useEffect(() => {
+    setImgError(false);
+  }, [picture]);
+
+  if (picture && !imgError) {
+    return (
+      <span className="admin__avatar">
+        <img
+          src={picture}
+          alt={name || email || "User avatar"}
+          referrerPolicy="no-referrer"
+          onError={() => setImgError(true)}
+        />
+      </span>
+    );
+  }
+
+  return (
+    <span className="admin__avatar" aria-hidden="true">
+      {initial}
+    </span>
+  );
+}
+
 export default function AdminView() {
+  const router = useRouter();
+  const { user, ready } = useAuth();
   const [authStatus, setAuthStatus] = useState<AdminAuthStatus | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
-  const [accessDenied, setAccessDenied] = useState<string | null>(null);
+  const [accessDenied, setAccessDenied] = useState(false);
 
   const [stepUpMode, setStepUpMode] = useState<"choose" | "otp">("choose");
   const [stepUpBusy, setStepUpBusy] = useState(false);
@@ -165,28 +205,62 @@ export default function AdminView() {
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
 
+  const tabRef = useRef<AdminTab>(tab);
+  useEffect(() => {
+    tabRef.current = tab;
+  }, [tab]);
+
+  const checkedUserIdRef = useRef<string | null>(null);
+
   const checkAdminStatus = useCallback(async () => {
     setAuthLoading(true);
-    setAccessDenied(null);
+    setAccessDenied(false);
     try {
       const status = await api.getAdminAuthStatus();
       setAuthStatus(status);
-      if (status.permissions?.tabs?.length && !status.permissions.tabs.includes(tab)) {
+      if (
+        status.permissions?.tabs?.length &&
+        !status.permissions.tabs.includes(tabRef.current)
+      ) {
         setTab(status.permissions.tabs[0]);
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Admin access required.";
-      setAccessDenied(msg);
+      const status = (err as { status?: number })?.status;
+      const msg = err instanceof Error ? err.message : "";
+      const isUnauth =
+        status === 401 ||
+        msg.includes("401") ||
+        msg.toLowerCase().includes("authentication required");
       setAuthStatus(null);
+      setAccessDenied(true);
+      router.replace(isUnauth ? "/signin" : "/home");
     } finally {
       setAuthLoading(false);
     }
-  }, [tab]);
+  }, [router]);
 
   useEffect(() => {
+    if (!ready) return;
+    if (!user) {
+      checkedUserIdRef.current = null;
+      setAuthStatus(null);
+      setAccessDenied(true);
+      setAuthLoading(false);
+      router.replace("/signin");
+      return;
+    }
+    if (user.isAdmin === false) {
+      checkedUserIdRef.current = null;
+      setAuthStatus(null);
+      setAccessDenied(true);
+      setAuthLoading(false);
+      router.replace("/home");
+      return;
+    }
+    if (checkedUserIdRef.current === user.id) return;
+    checkedUserIdRef.current = user.id;
     void checkAdminStatus();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [ready, user, checkAdminStatus, router]);
 
   useEffect(() => {
     if (!authStatus?.verified || !authStatus.verifiedUntil) return;
@@ -396,7 +470,11 @@ export default function AdminView() {
     }
   };
 
-  if (authLoading) {
+  if (!ready || !user || user.isAdmin === false || accessDenied) {
+    return null;
+  }
+
+  if (authLoading || !authStatus) {
     return (
       <main className="admin__gate">
         <div className="admin__gate-card">
@@ -404,25 +482,6 @@ export default function AdminView() {
             <Spokes className="size-7 text-white" />
           </div>
           <p>Checking admin authorization...</p>
-        </div>
-      </main>
-    );
-  }
-
-  if (accessDenied || !authStatus) {
-    return (
-      <main className="admin__gate">
-        <div className="admin__gate-card">
-          <div style={{ display: "flex", justifyContent: "center" }}>
-            <ShieldAlert className="size-8 text-red-400" />
-          </div>
-          <h1>Admin access required</h1>
-          <p>{accessDenied || "Your account does not have permission to view this page."}</p>
-          <div style={{ display: "flex", justifyContent: "center", marginTop: "0.25rem" }}>
-            <Link href="/home" className="admin__btn is-primary">
-              Back to Home
-            </Link>
-          </div>
         </div>
       </main>
     );
@@ -737,7 +796,12 @@ export default function AdminView() {
                 <tbody>
                   {team.admins.map((m) => (
                     <tr key={m.id}>
-                      <td>{m.name}</td>
+                      <td>
+                        <div className="admin__user-cell">
+                          <AdminAvatar picture={m.picture} name={m.name} email={m.email} />
+                          <span>{m.name}</span>
+                        </div>
+                      </td>
                       <td>{m.email}</td>
                       <td>
                         {m.isMainAdmin ? (
@@ -927,8 +991,13 @@ export default function AdminView() {
                   {users.map((u) => (
                     <tr key={u.id}>
                       <td>
-                        <div style={{ fontWeight: 600, color: "#ffffff" }}>{u.name}</div>
-                        <div style={{ fontSize: "0.76rem", color: "#a1a1aa" }}>{u.email}</div>
+                        <div className="admin__user-cell">
+                          <AdminAvatar picture={u.picture} name={u.name} email={u.email} />
+                          <div>
+                            <div style={{ fontWeight: 600, color: "#ffffff" }}>{u.name}</div>
+                            <div style={{ fontSize: "0.76rem", color: "#a1a1aa" }}>{u.email}</div>
+                          </div>
+                        </div>
                       </td>
                       <td>
                         {u.youtubeConnected ? (
