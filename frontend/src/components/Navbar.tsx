@@ -181,20 +181,28 @@ function NavbarContent() {
       .catch(() => {});
   }, [user?.id]);
 
-  // Fetch notifications on mount, poll every 20s while visible, and refetch on focus/visibility.
+  // Fetch notifications on mount, poll every 45s while visible, and throttle focus/visibility refetches.
   useEffect(() => {
     if (!user?.id) return;
+    let lastFetchedAt = Date.now();
     refreshNotifications();
+
+    const maybeRefresh = (force = false) => {
+      const now = Date.now();
+      if (!force && now - lastFetchedAt < 15_000) return;
+      lastFetchedAt = now;
+      refreshNotifications();
+    };
 
     const interval = window.setInterval(() => {
       if (document.visibilityState === "visible") {
-        refreshNotifications();
+        maybeRefresh(true);
       }
-    }, 20_000);
+    }, 45_000);
 
-    const onFocus = () => refreshNotifications();
+    const onFocus = () => maybeRefresh(false);
     const onVisibility = () => {
-      if (document.visibilityState === "visible") refreshNotifications();
+      if (document.visibilityState === "visible") maybeRefresh(false);
     };
 
     window.addEventListener("focus", onFocus);

@@ -105,12 +105,17 @@ export function loadAnalytics(
   attemptLoad(0, true);
 
   const pollIntervalMs = options?.pollIntervalMs ?? 0;
-  const onFocus = () => {
-    if (!cancelled) attemptLoad(0, true);
+  let lastFocusFetchAt = Date.now();
+  const maybeFocusFetch = () => {
+    const now = Date.now();
+    if (cancelled || now - lastFocusFetchAt < 15_000) return;
+    lastFocusFetchAt = now;
+    attemptLoad(0, true);
   };
+  const onFocus = () => maybeFocusFetch();
   const onVisibility = () => {
-    if (!cancelled && document.visibilityState === "visible") {
-      attemptLoad(0, true);
+    if (document.visibilityState === "visible") {
+      maybeFocusFetch();
     }
   };
 

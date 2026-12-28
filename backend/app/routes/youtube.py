@@ -7,11 +7,12 @@ from typing import Optional
 from urllib.parse import urlencode
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import RedirectResponse
 
 from .. import storage
 from ..config import (
+    CORS_ORIGINS,
     FRONTEND_ORIGIN,
     YOUTUBE_CLIENT_ID,
     YOUTUBE_CLIENT_SECRET,
@@ -38,6 +39,14 @@ SCOPES = [
 
 def _oauth_ready() -> bool:
     return bool(YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET and YOUTUBE_REDIRECT_URI)
+
+
+def _resolve_return_origin(request: Request) -> str:
+    origin = (request.headers.get("origin") or "").strip().rstrip("/")
+    allowed = {o.rstrip("/") for o in CORS_ORIGINS if o}
+    if origin and origin in allowed:
+        return origin
+    return FRONTEND_ORIGIN.rstrip("/")
 
 
 def _status(user_id: Optional[str]) -> YouTubeStatus:
@@ -142,6 +151,7 @@ def youtube_status(
     user_id: str = Depends(get_user_id),
 ) -> YouTubeStatus:
     """Return YouTube status immediately, syncing inline on first load if count is unset/0."""
+    response.headers["Cache-Control"] = "no-store"
     connection = storage.get_youtube_connection(user_id)
     if connection and connection.get("refreshToken"):
         never_synced = user_id not in _YT_REFRESHED_AT
@@ -156,6 +166,7 @@ def youtube_status(
 
 @router.post("/connect", response_model=YouTubeConnectResponse)
 async def connect_youtube(
+    request: Request,
     user_id: str = Depends(get_user_id),
 ) -> YouTubeConnectResponse:
     if not _oauth_ready():
@@ -164,7 +175,12 @@ async def connect_youtube(
             detail="YouTube OAuth is not configured. Set YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET, and YOUTUBE_REDIRECT_URI.",
         )
     state = secrets.token_urlsafe(32)
-    storage.save_youtube_state(state, user_id, storage.now_ms() + 10 * 60 * 1000)
+    storage.save_youtube_state(
+        state,
+        user_id,
+        storage.now_ms() + 10 * 60 * 1000,
+        return_origin=_resolve_return_origin(request),
+    )
     params = {
         "client_id": YOUTUBE_CLIENT_ID,
         "redirect_uri": YOUTUBE_REDIRECT_URI,
@@ -186,15 +202,17 @@ async def youtube_callback(
     state: str | None = Query(default=None),
     error: str | None = Query(default=None),
 ) -> RedirectResponse:
+    fallback_origin = FRONTEND_ORIGIN.rstrip("/")
     if error:
-        return RedirectResponse(f"{FRONTEND_ORIGIN}/settings?youtube=error")
+        return RedirectResponse(f"{fallback_origin}/settings?youtube=error")
     if not code or not state:
-        return RedirectResponse(f"{FRONTEND_ORIGIN}/settings?youtube=missing")
+        return RedirectResponse(f"{fallback_origin}/settings?youtube=missing")
 
     state_record = storage.pop_youtube_state(state)
     if not state_record:
-        return RedirectResponse(f"{FRONTEND_ORIGIN}/settings?youtube=expired")
+        return RedirectResponse(f"{fallback_origin}/settings?youtube=expired")
     user_id = str(state_record["userId"])
+    return_origin = (str(state_record.get("returnOrigin") or "").strip().rstrip("/")) or fallback_origin
 
     async with httpx.AsyncClient(timeout=30.0) as client:
         token_res = await client.post(
@@ -208,11 +226,15 @@ async def youtube_callback(
             },
         )
         if token_res.status_code >= 400:
-            return RedirectResponse(f"{FRONTEND_ORIGIN}/settings?youtube=token")
+            return RedirectResponse(f"{return_origin}/settings?youtube=token")
         tokens = token_res.json()
         refresh_token = tokens.get("refresh_token")
         if not refresh_token:
-            return RedirectResponse(f"{FRONTEND_ORIGIN}/settings?youtube=no_refresh")
+            existing = storage.get_youtube_connection(user_id)
+            if existing and existing.get("refreshToken"):
+                refresh_token = existing["refreshToken"]
+            else:
+                return RedirectResponse(f"{return_origin}/settings?youtube=no_refresh")
 
         access_token = tokens.get("access_token")
         channel_id = None
@@ -248,7 +270,7 @@ async def youtube_callback(
     storage.save_youtube_connection(user_id, conn_payload)
     _YT_REFRESHED_AT[user_id] = time.monotonic()
     _persist_user_channel_meta(user_id, subscriber_count, channel_title)
-    return RedirectResponse(f"{FRONTEND_ORIGIN}/settings?youtube=connected")
+    return RedirectResponse(f"{return_origin}/settings?youtube=connected")
 
 
 @router.delete("/disconnect", response_model=YouTubeStatus)

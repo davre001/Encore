@@ -19,7 +19,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from .config import CORS_ORIGINS, capabilities
 from . import storage
 from .db import init_db
-from .services.email import resend_configured, smtp_configured
+from .services.email import email_capabilities
 from .services import review_mailer, sessions
 from .routes import (
     admin,
@@ -45,6 +45,10 @@ async def lifespan(_app: FastAPI):
 
     storage.ensure_dirs()
     init_db()
+    try:
+        storage.migrate_legacy_youtube_connections()
+    except Exception:
+        pass
     try:
         admin.sync_bootstrap_admins()
     except Exception:
@@ -116,7 +120,7 @@ async def root() -> RedirectResponse:
 async def health() -> dict:
     """What's real vs. simulated right now - reflects installed tools/keys."""
     caps = capabilities()
-    caps["email"] = {"resend": resend_configured(), "smtp": smtp_configured()}
+    caps["email"] = email_capabilities()
     return {"status": "ok", "capabilities": caps}
 
 

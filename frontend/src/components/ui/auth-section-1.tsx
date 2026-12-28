@@ -47,6 +47,7 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
   const [otpFailedStatus, setOtpFailedStatus] = useState(500);
   const pendingSessionRef = useRef<AuthSession | null>(null);
   const verifyingOtpRef = useRef(false);
+  const requestingOtpRef = useRef(false);
 
   useEffect(() => {
     setMounted(true);
@@ -145,6 +146,7 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
 
   const handleRequestOtp = async (e: FormEvent) => {
     e.preventDefault();
+    if (requestingOtpRef.current) return;
     setError(null);
 
     const normalizedEmail = email.trim().toLowerCase();
@@ -153,6 +155,7 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
       return;
     }
 
+    requestingOtpRef.current = true;
     setLoading(true);
     try {
       await requestEmailCode(normalizedEmail);
@@ -163,6 +166,7 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
     } catch (err: unknown) {
       setError(formatAuthError(err));
     } finally {
+      requestingOtpRef.current = false;
       setLoading(false);
     }
   };
@@ -376,7 +380,13 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
                 router.replace(safeNext || (session.user.onboarded ? "/home" : "/onboarding"));
               }}
               onResend={() => {
-                void requestEmailCode(email.trim().toLowerCase()).catch(() => {});
+                if (requestingOtpRef.current) return;
+                requestingOtpRef.current = true;
+                void requestEmailCode(email.trim().toLowerCase())
+                  .catch(() => {})
+                  .finally(() => {
+                    requestingOtpRef.current = false;
+                  });
               }}
               onBack={closeOtpModal}
             />

@@ -313,3 +313,25 @@ class EditorialDnaOverride(Base):
     updated_by = Column(String, nullable=True)
     updated_at = Column(BigInteger, nullable=False, default=lambda: int(time.time() * 1000))
 
+
+class YouTubeConnection(Base):
+    __tablename__ = "youtube_connections"
+
+    user_id = Column(String, primary_key=True, index=True)
+    refresh_token = Column(Text, nullable=False)
+    channel_id = Column(String, nullable=True)
+    channel_title = Column(String, nullable=True)
+    subscriber_count = Column(BigInteger, nullable=True)
+    scope = Column(Text, nullable=True)
+    updated_at = Column(BigInteger, nullable=False, default=lambda: int(time.time() * 1000))
+
+
+class YouTubeOAuthState(Base):
+    __tablename__ = "youtube_oauth_states"
+
+    state = Column(String, primary_key=True, index=True)
+    user_id = Column(String, nullable=False, index=True)
+    return_origin = Column(String, nullable=True)
+    expires_at = Column(BigInteger, nullable=False)
+    created_at = Column(BigInteger, nullable=False, default=lambda: int(time.time() * 1000))
+

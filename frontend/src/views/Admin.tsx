@@ -204,6 +204,7 @@ export default function AdminView() {
 
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
+  const [testingEmail, setTestingEmail] = useState(false);
 
   const tabRef = useRef<AdminTab>(tab);
   useEffect(() => {
@@ -456,6 +457,32 @@ export default function AdminView() {
     }
   };
 
+  const handleTestEmail = async () => {
+    setTestingEmail(true);
+    setNotice(null);
+    try {
+      const res = await api.adminTestEmail();
+      if (res.sent) {
+        setNotice({
+          tone: "ok",
+          text: `Test email sent to ${res.to}${res.provider ? ` via ${res.provider}` : ""}.`,
+        });
+      } else {
+        setNotice({
+          tone: "err",
+          text: `Test email to ${res.to} failed: ${res.error || "Unknown email error."}`,
+        });
+      }
+    } catch (err) {
+      setNotice({
+        tone: "err",
+        text: err instanceof Error ? err.message : "Could not run email delivery test.",
+      });
+    } finally {
+      setTestingEmail(false);
+    }
+  };
+
   const runConfirm = async () => {
     if (!confirmState) return;
     setConfirmBusy(true);
@@ -700,10 +727,23 @@ export default function AdminView() {
                 <h2>System health</h2>
                 <p>Live backend capabilities and database dialect.</p>
               </div>
-              <span className="admin__badge">
-                <Database className="size-3.5" />
-                {overview.capabilities.databaseDialect || "unknown"}
-              </span>
+              <div className="admin__actions">
+                {perms.canManageAdmins ? (
+                  <button
+                    type="button"
+                    className="admin__btn is-sm"
+                    disabled={testingEmail}
+                    onClick={() => void handleTestEmail()}
+                  >
+                    {testingEmail ? <Spokes className="size-3.5" /> : <Mail className="size-3.5" />}
+                    Send test email
+                  </button>
+                ) : null}
+                <span className="admin__badge">
+                  <Database className="size-3.5" />
+                  {overview.capabilities.databaseDialect || "unknown"}
+                </span>
+              </div>
             </div>
             <div className="admin__health-grid">
               {[
@@ -713,8 +753,10 @@ export default function AdminView() {
                 { label: "Gemini AI", ok: overview.capabilities.gemini },
                 { label: "Minds API", ok: overview.capabilities.minds },
                 { label: "YouTube OAuth", ok: overview.capabilities.youtube },
+                { label: "Brevo API", ok: Boolean(overview.capabilities.email?.brevo) },
+                { label: "Resend API", ok: Boolean(overview.capabilities.email?.resend) },
+                { label: "SendGrid API", ok: Boolean(overview.capabilities.email?.sendgrid) },
                 { label: "SMTP Email", ok: Boolean(overview.capabilities.email?.smtp) },
-                { label: "Resend Email", ok: Boolean(overview.capabilities.email?.resend) },
               ].map((item) => (
                 <div key={item.label} className="admin__health-item">
                   <span>{item.label}</span>

@@ -26,10 +26,11 @@ export function readCachedYouTubeStatus(userId?: string | null): YouTubeStatus |
   }
 }
 
-function writeCachedYouTubeStatus(
+export function writeCachedYouTubeStatus(
   userId: string | null | undefined,
   data: YouTubeStatus,
 ): void {
+  if (!userId) return;
   const key = keyFor(userId);
   memoryCache.set(key, data);
   if (typeof window === "undefined") return;
@@ -40,26 +41,58 @@ function writeCachedYouTubeStatus(
   }
 }
 
+export function clearYouTubeCache(userId?: string | null): void {
+  if (userId) {
+    const key = keyFor(userId);
+    memoryCache.delete(key);
+    inFlight.delete(key);
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.removeItem(key);
+      } catch {
+        /* ignore */
+      }
+    }
+    return;
+  }
+  memoryCache.clear();
+  inFlight.clear();
+  if (typeof window !== "undefined") {
+    try {
+      const toRemove: string[] = [];
+      for (let i = 0; i < window.localStorage.length; i += 1) {
+        const k = window.localStorage.key(i);
+        if (k && k.startsWith("encore.youtube.cache.")) toRemove.push(k);
+      }
+      toRemove.forEach((k) => window.localStorage.removeItem(k));
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
 function fetchYouTubeStatusDeduped(
   userId?: string | null,
 ): Promise<{ data: YouTubeStatus; refreshing: boolean }> {
   const key = keyFor(userId);
-  const existing = inFlight.get(key);
-  if (existing) return existing;
+  if (userId) {
+    const existing = inFlight.get(key);
+    if (existing) return existing;
+  }
 
   const promise = api
     .getYouTubeStatusWithMeta()
     .then((result) => {
-      if (result?.data) {
+      if (userId && result?.data) {
         writeCachedYouTubeStatus(userId, result.data);
       }
       return result;
     })
     .finally(() => {
-      inFlight.delete(key);
+      if (userId) inFlight.delete(key);
     });
 
-  inFlight.set(key, promise);
+  if (userId) inFlight.set(key, promise);
   return promise;
 }
 
@@ -114,8 +147,13 @@ export function loadYouTubeStatus(
     }, pollIntervalMs);
   }
 
+  let lastFocusFetchAt = Date.now();
   const onVisibleOrFocus = () => {
-    if (!document.hidden) runFetch(0);
+    const now = Date.now();
+    if (!document.hidden && now - lastFocusFetchAt >= 15_000) {
+      lastFocusFetchAt = now;
+      runFetch(0);
+    }
   };
   document.addEventListener("visibilitychange", onVisibleOrFocus);
   window.addEventListener("focus", onVisibleOrFocus);

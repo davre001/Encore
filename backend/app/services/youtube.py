@@ -7,6 +7,7 @@ should require a connected user before calling publish for real posting.
 
 from __future__ import annotations
 
+import logging
 import os
 import threading
 import time
@@ -15,6 +16,8 @@ from functools import partial
 from typing import Optional
 
 import httpx
+
+logger = logging.getLogger("uvicorn.error.encore.youtube")
 
 try:
     from google.auth.transport.requests import Request
@@ -64,6 +67,11 @@ def _handle_refresh_error(exc: RefreshError, refresh_token: str, user_id: Option
     if not invalid_grant or getattr(exc, "retryable", False):
         return
     if user_id:
+        logger.warning(
+            "Removing YouTube connection for user %s due to invalid_grant: %s",
+            user_id,
+            exc,
+        )
         # A concurrent OAuth callback may already have saved a new token.
         storage.delete_youtube_connection(user_id, expected_refresh_token=refresh_token)
     raise YouTubeConnectionExpired(
@@ -335,6 +343,11 @@ def _get_access_token(
             with _TOKEN_LOCK:
                 _ACCESS_TOKENS.pop(refresh_token, None)
             if user_id:
+                logger.warning(
+                    "Removing YouTube connection for user %s after OAuth token refresh returned invalid_grant: %s",
+                    user_id,
+                    body,
+                )
                 storage.delete_youtube_connection(user_id, expected_refresh_token=refresh_token)
         return None
 

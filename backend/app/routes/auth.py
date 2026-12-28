@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from ..config import (
     AUTH_TOKEN_TTL_SECONDS,
+    CORS_ORIGINS,
     FRONTEND_ORIGIN,
     GITHUB_CLIENT_ID,
     GITHUB_CLIENT_SECRET,
@@ -53,14 +54,14 @@ from ..models.user import (
 from ..services import minds, notifications as notifications_service, passkeys, sessions
 from ..services.email import (
     EMAIL_DEBUG_LOG_CODES,
+    email_configured,
     generate_six_digit_code,
-    resend_configured,
+    get_last_email_error,
     send_account_deactivation_code,
     send_email_login_code,
     send_magic_login_link_email,
     send_new_device_login_email,
     send_password_reset_email,
-    smtp_configured,
 )
 from ..services.security import create_access_token, validate_password_strength
 
@@ -93,9 +94,24 @@ def _set_session_cookie(response: Response | None, token: str) -> None:
     )
 
 
-def _notify_unrecognized_device(user: User, device: str, ip: str, location: str = "") -> None:
+def _frontend_origin_for_request(request: Request | None = None) -> str:
+    if request is not None:
+        origin = (request.headers.get("origin") or "").strip().rstrip("/")
+        allowed = {o.rstrip("/") for o in CORS_ORIGINS if o}
+        if origin and origin in allowed:
+            return origin
+    return FRONTEND_ORIGIN.rstrip("/")
+
+
+def _notify_unrecognized_device(
+    user: User,
+    device: str,
+    ip: str,
+    location: str = "",
+    request: Request | None = None,
+) -> None:
     when_label = datetime.now(timezone.utc).strftime("%b %d, %Y at %H:%M UTC")
-    settings_url = f"{FRONTEND_ORIGIN.rstrip('/')}/settings"
+    settings_url = f"{_frontend_origin_for_request(request)}/settings"
     loc_clean = (location or "").strip()
     if loc_clean and loc_clean not in ("Unknown", "Unknown location"):
         body = f"Signed in from {device} in {loc_clean} ({ip}) on {when_label}."
@@ -263,6 +279,7 @@ def _auth_response(
                 sess["device"],
                 sess["ip"],
                 sess.get("location", ""),
+                request=request,
             )
 
     token = create_access_token(user.id, session_id=sid)
@@ -548,11 +565,18 @@ def request_deactivation_code(
     _DEACTIVATION_CODES[user.id] = (code, time.time() + 15 * 60, reason[:500])
 
     sent = send_account_deactivation_code(user.email, code)
-    if not sent and not resend_configured() and not smtp_configured() and not EMAIL_DEBUG_LOG_CODES:
+    if not sent:
         _DEACTIVATION_CODES.pop(user.id, None)
+        if not email_configured() and not EMAIL_DEBUG_LOG_CODES:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Email delivery is not configured on the server yet.",
+            )
+        reason = get_last_email_error()
+        detail = f"Verification email could not be sent. {reason}".strip()
         raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Email delivery is not configured on the server yet.",
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=detail,
         )
     return MessageResponse(message=f"Verification code sent to {user.email}.")
 
@@ -710,11 +734,17 @@ def forgot_password(body: ForgotPasswordRequest, db: Session = Depends(get_db)) 
     db.add(reset_record)
     db.commit()
 
-    # Dispatch email through configured SMTP.
+    # Dispatch email through configured provider.
     if not send_password_reset_email(email, code):
+        reason = get_last_email_error()
+        detail = (
+            f"Password reset email could not be sent. {reason}"
+            if reason
+            else "Password reset email could not be sent. Check the email provider settings."
+        )
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Password reset email could not be sent. Check the email provider settings.",
+            detail=detail,
         )
 
     return MessageResponse(
@@ -905,9 +935,15 @@ def request_password_change_code(
     db.commit()
 
     if not send_password_reset_email(email, code):
+        reason = get_last_email_error()
+        detail = (
+            f"Verification email could not be sent. {reason}"
+            if reason
+            else "Verification email could not be sent. Please check email settings."
+        )
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Verification email could not be sent. Please check email settings.",
+            detail=detail,
         )
 
     return MessageResponse(
@@ -1310,10 +1346,18 @@ def request_email_code(body: _EmailCodeRequest) -> MessageResponse:
     _EMAIL_LOGIN_CODES[email] = (code, time.time() + 15 * 60)
 
     sent = send_email_login_code(email, code)
-    if not sent and not resend_configured() and not smtp_configured() and not EMAIL_DEBUG_LOG_CODES:
+    if not sent:
+        _EMAIL_LOGIN_CODES.pop(email, None)
+        if not email_configured() and not EMAIL_DEBUG_LOG_CODES:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Email delivery is not configured on the server yet.",
+            )
+        reason = get_last_email_error()
+        detail = f"Verification email could not be sent. {reason}".strip()
         raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Email delivery is not configured on the server yet.",
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=detail,
         )
 
     return MessageResponse(message=f"We sent a 6-digit code to {email}.")
@@ -1381,7 +1425,7 @@ class _MagicLinkVerify(BaseModel):
 
 
 @router.post("/email/magic-link", response_model=MessageResponse)
-def request_magic_link(body: _MagicLinkRequest) -> MessageResponse:
+def request_magic_link(body: _MagicLinkRequest, request: Request) -> MessageResponse:
     email = body.email.strip().lower()
     if not email or "@" not in email:
         raise HTTPException(
@@ -1397,13 +1441,20 @@ def request_magic_link(body: _MagicLinkRequest) -> MessageResponse:
     token = secrets.token_urlsafe(32)
     _MAGIC_LINK_TOKENS[token] = (email, now + 15 * 60)
 
-    login_url = f"{FRONTEND_ORIGIN.rstrip('/')}/signin?magic_token={token}"
+    login_url = f"{_frontend_origin_for_request(request)}/signin?magic_token={token}"
     sent = send_magic_login_link_email(email, login_url)
-    if not sent and not resend_configured() and not smtp_configured() and not EMAIL_DEBUG_LOG_CODES:
+    if not sent:
         _MAGIC_LINK_TOKENS.pop(token, None)
+        if not email_configured() and not EMAIL_DEBUG_LOG_CODES:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Email delivery is not configured on the server yet.",
+            )
+        reason = get_last_email_error()
+        detail = f"Sign-in link email could not be sent. {reason}".strip()
         raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Email delivery is not configured on the server yet.",
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=detail,
         )
 
     return MessageResponse(message=f"We sent a secure sign-in link to {email}.")

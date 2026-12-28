@@ -143,20 +143,27 @@ export default function Home() {
         .catch(() => {});
     };
 
+    let lastProjectsFetchAt = Date.now();
     refreshProjects();
+    const maybeRefreshProjects = (force = false) => {
+      const nowMs = Date.now();
+      if (!force && nowMs - lastProjectsFetchAt < 15_000) return;
+      lastProjectsFetchAt = nowMs;
+      refreshProjects();
+    };
     const projectsInterval = window.setInterval(() => {
-      if (document.visibilityState === "visible") refreshProjects();
-    }, 15_000);
-    const onFocus = () => refreshProjects();
+      if (document.visibilityState === "visible") maybeRefreshProjects(true);
+    }, 45_000);
+    const onFocus = () => maybeRefreshProjects(false);
     const onVisibility = () => {
-      if (document.visibilityState === "visible") refreshProjects();
+      if (document.visibilityState === "visible") maybeRefreshProjects(false);
     };
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVisibility);
 
     // Last good numbers show instantly, then a retrying fetch refreshes them.
     const cancelAnalytics = loadAnalytics(user?.id, setAnalytics, {
-      pollIntervalMs: 30_000,
+      pollIntervalMs: 60_000,
     });
 
     return () => {

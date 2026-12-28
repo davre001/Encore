@@ -224,6 +224,45 @@ def _issue_stepup_response(
     }
 
 
+class _AdminTestEmailBody(BaseModel):
+    email: Optional[str] = None
+
+
+@router.post("/email/test")
+def admin_test_email(
+    body: _AdminTestEmailBody,
+    request: Request,
+    ctx: dict = Depends(require_admin_roles("superadmin")),
+    db: Session = Depends(get_db),
+) -> dict:
+    actor: User = ctx["user"]
+    target = (body.email or actor.email or "").strip().lower()
+    if not target or "@" not in target:
+        raise HTTPException(status_code=400, detail="Enter a valid recipient email address.")
+    sent = email_service.send_test_email(target)
+    provider = email_service.get_last_email_provider() if sent else None
+    error = None if sent else email_service.get_last_email_error()
+    record_audit(
+        db,
+        actor=actor,
+        action="admin_email_test",
+        target_type="email",
+        target_id=target,
+        detail=(
+            f"Test email sent via {provider}."
+            if sent
+            else f"Test email failed: {error or 'unknown error'}"
+        ),
+        request=request,
+    )
+    return {
+        "sent": sent,
+        "to": target,
+        "provider": provider,
+        "error": error,
+    }
+
+
 # --- Step-up verification endpoints ----------------------------------------
 
 
@@ -858,10 +897,7 @@ def admin_overview(
     hit_rate = round((hits / concluded) * 100, 1) if concluded > 0 else 0.0
 
     caps = capabilities()
-    caps["email"] = {
-        "resend": email_service.resend_configured(),
-        "smtp": email_service.smtp_configured(),
-    }
+    caps["email"] = email_service.email_capabilities()
     caps["databaseDialect"] = engine.dialect.name
 
     posts_payload = [

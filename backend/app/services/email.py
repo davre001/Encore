@@ -4,11 +4,12 @@ import logging
 import os
 import secrets
 import smtplib
+import socket
 import threading
 import time
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
-from email.utils import formatdate, make_msgid, parseaddr
+from email.utils import formataddr, formatdate, make_msgid, parseaddr
 
 import httpx
 from dotenv import load_dotenv
@@ -17,17 +18,26 @@ load_dotenv()
 
 logger = logging.getLogger("uvicorn.error.encore.email")
 
+BREVO_API_KEY = os.getenv("BREVO_API_KEY", "").strip()
+BREVO_BASE_URL = os.getenv("BREVO_BASE_URL", "https://api.brevo.com/v3").rstrip("/")
 RESEND_API_KEY = os.getenv("RESEND_API_KEY", "").strip()
 RESEND_BASE_URL = os.getenv("RESEND_BASE_URL", "https://api.resend.com").rstrip("/")
+RESEND_FROM = os.getenv("RESEND_FROM", "").strip()
+SENDGRID_API_KEY = os.getenv("SENDGRID_API_KEY", "").strip()
+SENDGRID_BASE_URL = os.getenv("SENDGRID_BASE_URL", "https://api.sendgrid.com/v3").rstrip("/")
 SMTP_HOST = os.getenv("SMTP_HOST", "").strip()
 SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
 SMTP_USER = os.getenv("SMTP_USER", "").strip()
 SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "").replace(" ", "").strip()
 EMAILS_FROM = os.getenv("EMAILS_FROM", "noreply@encore.app").strip()
+EMAILS_REPLY_TO = os.getenv("EMAILS_REPLY_TO", "").strip()
 EMAIL_DEBUG_LOG_CODES = os.getenv("EMAIL_DEBUG_LOG_CODES", "").strip().lower() in {"1", "true", "yes"}
 
 _ERR_LOCK = threading.Lock()
 _LAST_EMAIL_ERROR = ""
+_LAST_EMAIL_PROVIDER = ""
+_SMTP_TIMEOUT_SECONDS = 8
+_BLOCKED_ERRNOS = {101, 110, 111, 113, 10060, 10061}
 
 
 def _set_last_error(message: str) -> None:
@@ -36,18 +46,37 @@ def _set_last_error(message: str) -> None:
         _LAST_EMAIL_ERROR = (message or "").strip()
 
 
+def _set_last_provider(provider: str) -> None:
+    global _LAST_EMAIL_PROVIDER
+    with _ERR_LOCK:
+        _LAST_EMAIL_PROVIDER = (provider or "").strip()
+
+
 def get_last_email_error() -> str:
     with _ERR_LOCK:
         return _LAST_EMAIL_ERROR
 
 
+def get_last_email_provider() -> str:
+    with _ERR_LOCK:
+        return _LAST_EMAIL_PROVIDER
+
+
+def _brevo_api_key() -> str:
+    return (BREVO_API_KEY or os.getenv("BREVO_API_KEY", "")).strip()
+
+
+def _sendgrid_api_key() -> str:
+    return (SENDGRID_API_KEY or os.getenv("SENDGRID_API_KEY", "")).strip()
+
+
 def _resend_api_key() -> str:
     """Use the dedicated API key, or an existing Resend SMTP credential."""
-    key = RESEND_API_KEY or os.getenv("RESEND_API_KEY", "").strip()
+    key = (RESEND_API_KEY or os.getenv("RESEND_API_KEY", "")).strip()
     if key:
         return key
-    host = SMTP_HOST or os.getenv("SMTP_HOST", "").strip()
-    pw = SMTP_PASSWORD or os.getenv("SMTP_PASSWORD", "").replace(" ", "").strip()
+    host = (SMTP_HOST or os.getenv("SMTP_HOST", "")).strip()
+    pw = (SMTP_PASSWORD or os.getenv("SMTP_PASSWORD", "")).replace(" ", "").strip()
     if host.lower() == "smtp.resend.com":
         return pw
     return ""
@@ -65,10 +94,47 @@ def _smtp_config() -> tuple[str, int, str, str, str]:
     return host, port, user, password, sender
 
 
+def _reply_to() -> str:
+    return (EMAILS_REPLY_TO or os.getenv("EMAILS_REPLY_TO", "")).strip()
+
+
+def _sender_for(provider: str) -> tuple[str, str]:
+    """Return (display_name, email_address) for the given email provider."""
+    _, _, user, _, default_sender = _smtp_config()
+    raw = default_sender
+    if provider == "resend":
+        override = (RESEND_FROM or os.getenv("RESEND_FROM", "")).strip()
+        if override:
+            raw = override
+    elif provider == "smtp" and not raw:
+        raw = user
+    name, addr = parseaddr(raw)
+    email_addr = (addr or user or "noreply@encore.app").strip()
+    display_name = (name or "Encore").strip()
+    return display_name, email_addr
+
+
+def _format_from_header(provider: str) -> str:
+    name, addr = _sender_for(provider)
+    return formataddr((name, addr))
+
+
+def brevo_configured() -> bool:
+    """True when Brevo HTTPS API delivery is configured."""
+    _, addr = _sender_for("brevo")
+    return bool(_brevo_api_key() and addr)
+
+
+def sendgrid_configured() -> bool:
+    """True when SendGrid HTTPS API delivery is configured."""
+    _, addr = _sender_for("sendgrid")
+    return bool(_sendgrid_api_key() and addr)
+
+
 def resend_configured() -> bool:
-    """True when Resend API email delivery is configured."""
-    _, _, _, _, sender = _smtp_config()
-    return bool(_resend_api_key() and sender)
+    """True when Resend HTTPS API email delivery is configured."""
+    _, addr = _sender_for("resend")
+    return bool(_resend_api_key() and addr)
 
 
 def smtp_configured() -> bool:
@@ -77,16 +143,48 @@ def smtp_configured() -> bool:
     return bool(host and user and password)
 
 
+def email_configured() -> bool:
+    """True when any real email delivery provider is configured."""
+    return brevo_configured() or resend_configured() or sendgrid_configured() or smtp_configured()
+
+
+def active_email_provider() -> str:
+    if brevo_configured():
+        return "brevo"
+    if resend_configured():
+        return "resend"
+    if sendgrid_configured():
+        return "sendgrid"
+    if smtp_configured():
+        return "smtp"
+    return "none"
+
+
+def email_capabilities() -> dict:
+    return {
+        "brevo": brevo_configured(),
+        "resend": resend_configured(),
+        "sendgrid": sendgrid_configured(),
+        "smtp": smtp_configured(),
+        "configured": email_configured(),
+        "activeProvider": active_email_provider(),
+        "lastError": get_last_email_error(),
+    }
+
+
 def generate_six_digit_code() -> str:
     """Generate a cryptographically secure 6-digit verification code."""
     return f"{secrets.randbelow(900000) + 100000}"
 
 
-def _build_mime_message(sender: str, to_email: str, subject: str, text_body: str, html_body: str) -> MIMEMultipart:
+def _build_mime_message(sender_header: str, to_email: str, subject: str, text_body: str, html_body: str) -> MIMEMultipart:
     msg = MIMEMultipart("alternative")
     msg["Subject"] = subject
-    msg["From"] = sender
+    msg["From"] = sender_header
     msg["To"] = to_email
+    reply_to = _reply_to()
+    if reply_to:
+        msg["Reply-To"] = reply_to
     msg["Date"] = formatdate(localtime=True)
     msg["Message-ID"] = make_msgid()
     msg.attach(MIMEText(text_body, "plain", "utf-8"))
@@ -94,24 +192,191 @@ def _build_mime_message(sender: str, to_email: str, subject: str, text_body: str
     return msg
 
 
+def _is_unreachable_error(exc: BaseException) -> bool:
+    if isinstance(exc, (TimeoutError, socket.timeout, ConnectionRefusedError)):
+        return True
+    err_no = getattr(exc, "errno", None)
+    return err_no in _BLOCKED_ERRNOS
+
+
+def _retry_after_seconds(resp: httpx.Response, default: float = 1.1) -> float:
+    raw = ""
+    headers = getattr(resp, "headers", None)
+    if headers:
+        raw = str(headers.get("retry-after") or headers.get("Retry-After") or "").strip()
+    try:
+        delay = float(raw) if raw else default
+    except ValueError:
+        delay = default
+    return min(max(delay, 1.1), 3.0)
+
+
+def _send_via_brevo(to_email: str, subject: str, text_body: str, html_body: str) -> tuple[bool, str]:
+    api_key = _brevo_api_key()
+    sender_name, sender_email = _sender_for("brevo")
+    base_url = (BREVO_BASE_URL or os.getenv("BREVO_BASE_URL", "https://api.brevo.com/v3")).rstrip("/")
+    payload: dict = {
+        "sender": {"name": sender_name, "email": sender_email},
+        "to": [{"email": to_email}],
+        "subject": subject,
+        "textContent": text_body,
+        "htmlContent": html_body,
+    }
+    reply_to = _reply_to()
+    if reply_to:
+        payload["replyTo"] = {"email": parseaddr(reply_to)[1] or reply_to}
+    last_err = ""
+    for attempt in range(2):
+        try:
+            with httpx.Client(timeout=15) as client:
+                resp = client.post(
+                    f"{base_url}/smtp/email",
+                    headers={
+                        "api-key": api_key,
+                        "Content-Type": "application/json",
+                        "Accept": "application/json",
+                    },
+                    json=payload,
+                )
+            if 200 <= resp.status_code < 300:
+                logger.info("Email sent to %s via Brevo (%s)", to_email, subject)
+                return True, ""
+            if resp.status_code == 429 and attempt == 0:
+                delay = _retry_after_seconds(resp)
+                logger.warning("Brevo rate limited (429) for %s; retrying in %.1fs", to_email, delay)
+                time.sleep(delay)
+                continue
+            last_err = f"Brevo HTTP {resp.status_code}: {resp.text[:240]}"
+            logger.error("Brevo email failed for %s: %s", to_email, last_err)
+            return False, last_err
+        except Exception as exc:
+            last_err = f"Brevo {type(exc).__name__}: {exc}"
+            logger.error("Brevo email failed for %s: %s", to_email, last_err)
+            return False, last_err
+    return False, last_err or "Brevo email delivery failed."
+
+
+def _send_via_resend(to_email: str, subject: str, text_body: str, html_body: str) -> tuple[bool, str]:
+    api_key = _resend_api_key()
+    sender_header = _format_from_header("resend")
+    base_url = (RESEND_BASE_URL or os.getenv("RESEND_BASE_URL", "https://api.resend.com")).rstrip("/")
+    payload: dict = {
+        "from": sender_header,
+        "to": [to_email],
+        "subject": subject,
+        "text": text_body,
+        "html": html_body,
+    }
+    reply_to = _reply_to()
+    if reply_to:
+        payload["reply_to"] = reply_to
+    last_err = ""
+    for attempt in range(2):
+        try:
+            with httpx.Client(timeout=15) as client:
+                resp = client.post(
+                    f"{base_url}/emails",
+                    headers={
+                        "Authorization": f"Bearer {api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json=payload,
+                )
+            if 200 <= resp.status_code < 300:
+                logger.info("Email sent to %s via Resend (%s)", to_email, subject)
+                return True, ""
+            if resp.status_code == 429 and attempt == 0:
+                delay = _retry_after_seconds(resp)
+                logger.warning("Resend rate limited (429) for %s; retrying in %.1fs", to_email, delay)
+                time.sleep(delay)
+                continue
+            body_text = (resp.text or "")[:240]
+            body_lower = body_text.lower()
+            if resp.status_code == 403 and any(
+                marker in body_lower for marker in ("testing emails", "verify a domain", "not verified")
+            ):
+                last_err = (
+                    "Resend is in testing mode and can only email your own Resend account address. "
+                    "Verify a domain in Resend (and set RESEND_FROM), or set BREVO_API_KEY on Render "
+                    "so all users receive emails."
+                )
+            else:
+                last_err = f"Resend HTTP {resp.status_code}: {body_text}"
+            logger.error("Resend email failed for %s: %s", to_email, last_err)
+            return False, last_err
+        except Exception as exc:
+            last_err = f"Resend {type(exc).__name__}: {exc}"
+            logger.error("Resend email failed for %s: %s", to_email, last_err)
+            return False, last_err
+    return False, last_err or "Resend email delivery failed."
+
+
+def _send_via_sendgrid(to_email: str, subject: str, text_body: str, html_body: str) -> tuple[bool, str]:
+    api_key = _sendgrid_api_key()
+    sender_name, sender_email = _sender_for("sendgrid")
+    base_url = (SENDGRID_BASE_URL or os.getenv("SENDGRID_BASE_URL", "https://api.sendgrid.com/v3")).rstrip("/")
+    payload: dict = {
+        "personalizations": [{"to": [{"email": to_email}]}],
+        "from": {"email": sender_email, "name": sender_name},
+        "subject": subject,
+        "content": [
+            {"type": "text/plain", "value": text_body},
+            {"type": "text/html", "value": html_body},
+        ],
+    }
+    reply_to = _reply_to()
+    if reply_to:
+        payload["reply_to"] = {"email": parseaddr(reply_to)[1] or reply_to}
+    last_err = ""
+    for attempt in range(2):
+        try:
+            with httpx.Client(timeout=15) as client:
+                resp = client.post(
+                    f"{base_url}/mail/send",
+                    headers={
+                        "Authorization": f"Bearer {api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json=payload,
+                )
+            if 200 <= resp.status_code < 300:
+                logger.info("Email sent to %s via SendGrid (%s)", to_email, subject)
+                return True, ""
+            if resp.status_code == 429 and attempt == 0:
+                delay = _retry_after_seconds(resp)
+                logger.warning("SendGrid rate limited (429) for %s; retrying in %.1fs", to_email, delay)
+                time.sleep(delay)
+                continue
+            last_err = f"SendGrid HTTP {resp.status_code}: {resp.text[:240]}"
+            logger.error("SendGrid email failed for %s: %s", to_email, last_err)
+            return False, last_err
+        except Exception as exc:
+            last_err = f"SendGrid {type(exc).__name__}: {exc}"
+            logger.error("SendGrid email failed for %s: %s", to_email, last_err)
+            return False, last_err
+    return False, last_err or "SendGrid email delivery failed."
+
+
 def _send_via_smtp(to_email: str, subject: str, text_body: str, html_body: str) -> tuple[bool, str]:
     host, port, user, password, sender = _smtp_config()
     if not (host and user and password):
         return False, "SMTP is not configured."
-    msg = _build_mime_message(sender, to_email, subject, text_body, html_body)
+    sender_header = _format_from_header("smtp")
+    msg = _build_mime_message(sender_header, to_email, subject, text_body, html_body)
     envelope_from = parseaddr(sender)[1] or user
     last_err = ""
+    unreachable = False
 
-    # Try configured port (STARTTLS on 587 or SSL on 465), retrying once on transient error.
+    # Try configured port (STARTTLS on 587 or SSL on 465) with a fast timeout so blocked ports fail quickly.
     for attempt in range(2):
         try:
             if port == 465:
-                with smtplib.SMTP_SSL(host, port, timeout=20) as server:
+                with smtplib.SMTP_SSL(host, port, timeout=_SMTP_TIMEOUT_SECONDS) as server:
                     server.ehlo()
                     server.login(user, password)
                     server.sendmail(envelope_from, [to_email], msg.as_string())
             else:
-                with smtplib.SMTP(host, port, timeout=20) as server:
+                with smtplib.SMTP(host, port, timeout=_SMTP_TIMEOUT_SECONDS) as server:
                     server.ehlo()
                     server.starttls()
                     server.ehlo()
@@ -126,13 +391,16 @@ def _send_via_smtp(to_email: str, subject: str, text_body: str, html_body: str) 
         except (OSError, smtplib.SMTPException) as exc:
             last_err = f"{type(exc).__name__}: {exc}"
             logger.warning("SMTP attempt %s failed for %s on %s:%s: %s", attempt + 1, to_email, host, port, last_err)
+            if _is_unreachable_error(exc):
+                unreachable = True
+                break
             if attempt == 0:
-                time.sleep(0.8)
+                time.sleep(0.5)
 
     # Automatic fallback from 587 STARTTLS to 465 SSL if the host supports it (e.g. Gmail).
     if port == 587:
         try:
-            with smtplib.SMTP_SSL(host, 465, timeout=20) as server:
+            with smtplib.SMTP_SSL(host, 465, timeout=_SMTP_TIMEOUT_SECONDS) as server:
                 server.ehlo()
                 server.login(user, password)
                 server.sendmail(envelope_from, [to_email], msg.as_string())
@@ -140,57 +408,76 @@ def _send_via_smtp(to_email: str, subject: str, text_body: str, html_body: str) 
             return True, ""
         except (OSError, smtplib.SMTPException) as exc:
             last_err = f"{type(exc).__name__}: {exc}"
+            if _is_unreachable_error(exc):
+                unreachable = True
             logger.error("SMTP SSL fallback failed for %s on %s:465: %s", to_email, host, last_err)
+
+    if unreachable:
+        hint = (
+            "Outbound SMTP (ports 587/465) appears blocked or unreachable on this host. "
+            "Configure an HTTPS email API key (BREVO_API_KEY, RESEND_API_KEY, or SENDGRID_API_KEY) "
+            "for production delivery."
+        )
+        last_err = f"{last_err} {hint}".strip()
 
     return False, last_err or "SMTP delivery failed."
 
 
 def _send_email(to_email: str, subject: str, text_body: str, html_body: str) -> bool:
-    """Shared email transport (Resend -> SMTP with retry/SSL fallback -> debug log)."""
+    """Shared email transport (Brevo -> Resend -> SendGrid -> SMTP -> debug log)."""
     _set_last_error("")
-    last_err = ""
-    _, _, _, _, sender = _smtp_config()
+    _set_last_provider("")
+    errors: list[str] = []
 
-    if resend_configured():
-        resend_api_key = _resend_api_key()
-        try:
-            with httpx.Client(timeout=20) as client:
-                resp = client.post(
-                    f"{RESEND_BASE_URL}/emails",
-                    headers={
-                        "Authorization": f"Bearer {resend_api_key}",
-                        "Content-Type": "application/json",
-                    },
-                    json={
-                        "from": sender,
-                        "to": [to_email],
-                        "subject": subject,
-                        "text": text_body,
-                        "html": html_body,
-                    },
-                )
-            if 200 <= resp.status_code < 300:
-                logger.info("Email sent to %s via Resend (%s)", to_email, subject)
-                return True
-            last_err = f"Resend HTTP {resp.status_code}: {resp.text[:240]}"
-            logger.error("Resend email failed for %s: %s", to_email, last_err)
-        except Exception as exc:
-            last_err = f"Resend {type(exc).__name__}: {exc}"
-            logger.error("Resend email failed for %s: %s", to_email, last_err)
-
-    if smtp_configured():
-        ok, smtp_err = _send_via_smtp(to_email, subject, text_body, html_body)
+    providers = [
+        ("brevo", brevo_configured, _send_via_brevo),
+        ("resend", resend_configured, _send_via_resend),
+        ("sendgrid", sendgrid_configured, _send_via_sendgrid),
+        ("smtp", smtp_configured, _send_via_smtp),
+    ]
+    for name, is_ready, sender_fn in providers:
+        if not is_ready():
+            continue
+        ok, err = sender_fn(to_email, subject, text_body, html_body)
         if ok:
+            _set_last_provider(name)
             return True
-        last_err = smtp_err or last_err
+        if err:
+            errors.append(err)
 
     if EMAIL_DEBUG_LOG_CODES:
+        _set_last_provider("debug_log")
         print(f"\n[ENCORE EMAIL DISPATCH] To: {to_email} | {subject}\n{text_body}\n", flush=True)
         return True
 
-    _set_last_error(last_err or "No email provider configured.")
+    _set_last_error(" | ".join(errors) or "No email provider configured.")
     logger.warning("Email not sent to %s: %s", to_email, get_last_email_error())
     return False
+
+
+def send_test_email(to_email: str) -> bool:
+    """Send a diagnostic test email from the Admin Console."""
+    subject = "Encore production email test"
+    text_body = (
+        "Hello,\n\n"
+        "This is a test email from your Encore Admin Console. "
+        "Email delivery is working properly.\n\n"
+        "The Encore Team"
+    )
+    html_body = """
+    <!DOCTYPE html>
+    <html>
+      <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #000000; color: #f4f4f5; padding: 24px;">
+        <div style="max-width: 480px; margin: 0 auto; background: #0d0d0f; border: 1px solid #27272a; border-radius: 16px; padding: 32px;">
+          <h2 style="margin-top: 0; color: #ffffff;">Encore email delivery works</h2>
+          <p style="color: #a1a1aa; font-size: 14px; line-height: 1.5;">
+            This diagnostic message confirms your active email provider can deliver emails reliably.
+          </p>
+        </div>
+      </body>
+    </html>
+    """
+    return _send_email(to_email, subject, text_body, html_body)
 
 
 def send_password_reset_email(to_email: str, code: str) -> bool:

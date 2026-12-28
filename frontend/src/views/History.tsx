@@ -141,14 +141,22 @@ export default function History() {
           }
         });
     };
+    let lastProjectsFetchAt = Date.now();
     loadProjectsList(0);
 
+    const maybeRefreshProjects = (force = false) => {
+      const now = Date.now();
+      if (!force && now - lastProjectsFetchAt < 15_000) return;
+      lastProjectsFetchAt = now;
+      loadProjectsList(2);
+    };
+
     const interval = window.setInterval(() => {
-      if (document.visibilityState === "visible") loadProjectsList(2);
-    }, 10_000);
-    const onFocus = () => loadProjectsList(2);
+      if (document.visibilityState === "visible") maybeRefreshProjects(true);
+    }, 45_000);
+    const onFocus = () => maybeRefreshProjects(false);
     const onVisibility = () => {
-      if (document.visibilityState === "visible") loadProjectsList(2);
+      if (document.visibilityState === "visible") maybeRefreshProjects(false);
     };
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVisibility);

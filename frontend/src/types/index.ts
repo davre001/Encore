@@ -431,7 +431,15 @@ export type AdminOverview = {
     minds: boolean;
     gemini: boolean;
     youtube: boolean;
-    email?: { resend: boolean; smtp: boolean };
+    email?: {
+      brevo?: boolean;
+      resend: boolean;
+      sendgrid?: boolean;
+      smtp: boolean;
+      configured?: boolean;
+      activeProvider?: string;
+      lastError?: string;
+    };
     databaseDialect?: string;
   };
   totals: {

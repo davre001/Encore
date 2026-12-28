@@ -406,15 +406,30 @@ export async function checkSession(): Promise<{
   return handleResponse(res);
 }
 
+async function fetchWith429Retry(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+): Promise<Response> {
+  const res = await fetch(input, init);
+  if (res.status !== 429) return res;
+  const rawRetryAfter = res.headers.get("retry-after");
+  const parsed = rawRetryAfter ? Number(rawRetryAfter) : NaN;
+  const delayMs = Number.isFinite(parsed)
+    ? Math.min(Math.max(parsed * 1000, 1000), 3000)
+    : 1200;
+  await new Promise((resolve) => setTimeout(resolve, delayMs));
+  return fetch(input, init);
+}
+
 export async function startGitHubAuth(mode: "signin" | "signup" = "signin"): Promise<{ authUrl: string }> {
-  const res = await fetch(`${API}/auth/github/start?mode=${encodeURIComponent(mode)}`, {
+  const res = await fetchWith429Retry(`${API}/auth/github/start?mode=${encodeURIComponent(mode)}`, {
     credentials: "include",
   });
   return handleResponse<{ authUrl: string }>(res);
 }
 
 export async function exchangeGitHubCode(code: string): Promise<AuthSession> {
-  const res = await fetch(`${API}/auth/github/exchange`, {
+  const res = await fetchWith429Retry(`${API}/auth/github/exchange`, {
     method: "POST",
     credentials: "include",
     headers: { "Content-Type": "application/json" },
@@ -448,7 +463,7 @@ export async function verifyPasskeyRegister(payload: {
 }
 
 export async function getPasskeyLoginOptions(email?: string): Promise<any> {
-  const res = await fetch(`${API}/auth/passkey/login/options`, {
+  const res = await fetchWith429Retry(`${API}/auth/passkey/login/options`, {
     method: "POST",
     credentials: "include",
     headers: { "Content-Type": "application/json" },
@@ -461,7 +476,7 @@ export async function verifyPasskeyLogin(payload: {
   credentialId: string;
   clientDataJSON: string;
 }): Promise<AuthSession> {
-  const res = await fetch(`${API}/auth/passkey/login/verify`, {
+  const res = await fetchWith429Retry(`${API}/auth/passkey/login/verify`, {
     method: "POST",
     credentials: "include",
     headers: { "Content-Type": "application/json" },
@@ -705,6 +720,8 @@ export async function getYouTubeStatusWithMeta(): Promise<{
   refreshing: boolean;
 }> {
   const res = await fetch(`${API}/youtube/status`, {
+    credentials: "include",
+    cache: "no-store",
     headers: userHeaders(),
   });
   const refreshing = res.headers.get("x-youtube-refreshing") === "1";
@@ -719,6 +736,8 @@ export async function getYouTubeStatus(): Promise<YouTubeStatus> {
 export async function connectYouTube(): Promise<{ authUrl: string }> {
   const res = await fetch(`${API}/youtube/connect`, {
     method: "POST",
+    credentials: "include",
+    cache: "no-store",
     headers: userHeaders(),
   });
   return handleResponse<{ authUrl: string }>(res);
@@ -727,6 +746,8 @@ export async function connectYouTube(): Promise<{ authUrl: string }> {
 export async function disconnectYouTube(): Promise<YouTubeStatus> {
   const res = await fetch(`${API}/youtube/disconnect`, {
     method: "DELETE",
+    credentials: "include",
+    cache: "no-store",
     headers: userHeaders(),
   });
   return handleResponse<YouTubeStatus>(res);
@@ -856,7 +877,7 @@ export async function signInWithCredentials(input: {
 
 /** Request a 6-digit passwordless sign-in code sent to the given email. */
 export async function requestEmailCode(email: string): Promise<{ message: string }> {
-  const res = await fetch(`${API}/auth/email/request-code`, {
+  const res = await fetchWith429Retry(`${API}/auth/email/request-code`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ email }),
@@ -866,7 +887,7 @@ export async function requestEmailCode(email: string): Promise<{ message: string
 
 /** Verify the 6-digit email sign-in code and start a session. */
 export async function verifyEmailCode(email: string, code: string): Promise<AuthSession> {
-  const res = await fetch(`${API}/auth/email/verify-code`, {
+  const res = await fetchWith429Retry(`${API}/auth/email/verify-code`, {
     method: "POST",
     credentials: "include",
     headers: { "Content-Type": "application/json" },
@@ -877,7 +898,7 @@ export async function verifyEmailCode(email: string, code: string): Promise<Auth
 
 /** Request a secure, single-use magic sign-in link sent to the given email. */
 export async function requestMagicLink(email: string): Promise<{ message: string }> {
-  const res = await fetch(`${API}/auth/email/magic-link`, {
+  const res = await fetchWith429Retry(`${API}/auth/email/magic-link`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ email }),
@@ -887,7 +908,7 @@ export async function requestMagicLink(email: string): Promise<{ message: string
 
 /** Verify a magic-link token and start an authenticated session. */
 export async function verifyMagicLink(token: string): Promise<AuthSession> {
-  const res = await fetch(`${API}/auth/email/magic-link/verify`, {
+  const res = await fetchWith429Retry(`${API}/auth/email/magic-link/verify`, {
     method: "POST",
     credentials: "include",
     headers: { "Content-Type": "application/json" },
@@ -903,7 +924,7 @@ export async function syncGoogleUser(input: {
   picture?: string;
   sub?: string;
 }): Promise<AuthSession> {
-  const res = await fetch(`${API}/auth/google`, {
+  const res = await fetchWith429Retry(`${API}/auth/google`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
@@ -1569,4 +1590,19 @@ export async function getAdminAudit(): Promise<import("@/types").AdminAuditData>
     headers: adminHeaders(),
   });
   return handleResponse<import("@/types").AdminAuditData>(res);
+}
+
+export async function adminTestEmail(email?: string): Promise<{
+  sent: boolean;
+  to: string;
+  provider: string | null;
+  error: string | null;
+}> {
+  const res = await fetch(`${API}/admin/email/test`, {
+    method: "POST",
+    credentials: "include",
+    headers: adminHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify(email ? { email } : {}),
+  });
+  return handleResponse(res);
 }

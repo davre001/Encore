@@ -55,16 +55,47 @@ export function extractHttpStatus(err: unknown): number | null {
   return null;
 }
 
+function extractApiDetail(err: unknown): string {
+  const message = err instanceof Error ? err.message : typeof err === "string" ? err : "";
+  const match = message.match(/^API Error \d{3}[^:]*:\s*([\s\S]+)$/);
+  return match?.[1]?.trim() ?? "";
+}
+
 export function formatAuthError(err: unknown, fallbackStatus = 500): string {
   if (isCanceledAuthError(err)) {
     return USER_CANCELED_MESSAGE;
   }
   const status = extractHttpStatus(err);
+  const detail = extractApiDetail(err);
+  const lower = detail.toLowerCase();
+
+  if (status === 429) {
+    return "Too many requests right now. Please wait a few seconds and try again.";
+  }
+  if (status === 403) {
+    if (lower.includes("suspended")) {
+      return detail;
+    }
+    return "Access denied. Please check your account and try again.";
+  }
+  if (status === 502 || status === 503) {
+    if (
+      lower.includes("testing mode") ||
+      lower.includes("verify a domain") ||
+      lower.includes("brevo_api_key")
+    ) {
+      return "Email delivery is restricted to the owner account in production right now. Please contact the admin to finish email setup.";
+    }
+    if (lower.includes("email") || lower.includes("verification")) {
+      return "We couldn't send the verification email right now. Please try again in a moment.";
+    }
+    return "Service is temporarily unavailable. Please try again in a moment.";
+  }
   if (status !== null) {
     return formatHttpStatusError(status);
   }
   if (err instanceof TypeError) {
-    return formatHttpStatusError(503);
+    return "Service is temporarily unavailable. Please try again in a moment.";
   }
   return formatHttpStatusError(fallbackStatus);
 }

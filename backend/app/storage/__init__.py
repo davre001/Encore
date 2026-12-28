@@ -17,7 +17,26 @@ from typing import Any, Optional
 
 from ..config import DATA_DIR, UPLOAD_DIR
 
+_DEFAULT_DATA_DIR = DATA_DIR
 _LOCK = threading.RLock()
+
+
+def _use_youtube_db() -> bool:
+    """Use PostgreSQL/SQLite for YouTube persistence unless DATA_DIR was monkey-patched in tests."""
+    return os.path.normpath(DATA_DIR) == os.path.normpath(_DEFAULT_DATA_DIR)
+
+
+def _yt_row_to_dict(row: Any) -> dict:
+    return {
+        "id": f"yt_{row.user_id}",
+        "userId": row.user_id,
+        "refreshToken": row.refresh_token,
+        "channelId": row.channel_id,
+        "channelTitle": row.channel_title,
+        "subscriberCount": int(row.subscriber_count) if row.subscriber_count is not None else None,
+        "scope": row.scope,
+        "updatedAt": int(row.updated_at or 0),
+    }
 
 
 def _path(name: str) -> str:
@@ -184,14 +203,49 @@ def save_ai_settings(user_id: Optional[str], patch: dict) -> dict:
 
 
 # --- YouTube OAuth ---------------------------------------------------------
-def save_youtube_state(state: str, user_id: str, expires_at: int) -> dict:
+def save_youtube_state(
+    state: str,
+    user_id: str,
+    expires_at: int,
+    return_origin: Optional[str] = None,
+) -> dict:
+    created_at = now_ms()
     record = {
         "id": state,
         "state": state,
         "userId": user_id,
+        "returnOrigin": return_origin,
         "expiresAt": expires_at,
-        "createdAt": now_ms(),
+        "createdAt": created_at,
     }
+    if _use_youtube_db():
+        try:
+            from ..db import SessionLocal
+            from ..models.user import YouTubeOAuthState
+
+            with SessionLocal() as db:
+                db.query(YouTubeOAuthState).filter(
+                    YouTubeOAuthState.expires_at < created_at
+                ).delete(synchronize_session=False)
+                row = db.query(YouTubeOAuthState).filter(YouTubeOAuthState.state == state).first()
+                if row is None:
+                    row = YouTubeOAuthState(
+                        state=state,
+                        user_id=user_id,
+                        return_origin=return_origin,
+                        expires_at=expires_at,
+                        created_at=created_at,
+                    )
+                    db.add(row)
+                else:
+                    row.user_id = user_id
+                    row.return_origin = return_origin
+                    row.expires_at = expires_at
+                    row.created_at = created_at
+                db.commit()
+            return record
+        except Exception:
+            pass
     with _LOCK:
         rows = [r for r in _read("youtube_oauth_states") if r.get("state") != state]
         rows.append(record)
@@ -200,6 +254,30 @@ def save_youtube_state(state: str, user_id: str, expires_at: int) -> dict:
 
 
 def pop_youtube_state(state: str) -> Optional[dict]:
+    if _use_youtube_db():
+        try:
+            from ..db import SessionLocal
+            from ..models.user import YouTubeOAuthState
+
+            with SessionLocal() as db:
+                row = db.query(YouTubeOAuthState).filter(YouTubeOAuthState.state == state).first()
+                if row is None:
+                    return None
+                found = {
+                    "id": row.state,
+                    "state": row.state,
+                    "userId": row.user_id,
+                    "returnOrigin": row.return_origin,
+                    "expiresAt": int(row.expires_at or 0),
+                    "createdAt": int(row.created_at or 0),
+                }
+                db.delete(row)
+                db.commit()
+            if int(found.get("expiresAt", 0) or 0) < now_ms():
+                return None
+            return found
+        except Exception:
+            pass
     with _LOCK:
         rows = _read("youtube_oauth_states")
         found = next((r for r in rows if r.get("state") == state), None)
@@ -217,17 +295,82 @@ def pop_youtube_state(state: str) -> Optional[dict]:
 def get_youtube_connection(user_id: Optional[str]) -> Optional[dict]:
     if not user_id:
         return None
+    if _use_youtube_db():
+        try:
+            from ..db import SessionLocal
+            from ..models.user import YouTubeConnection
+
+            with SessionLocal() as db:
+                row = (
+                    db.query(YouTubeConnection)
+                    .filter(YouTubeConnection.user_id == user_id)
+                    .first()
+                )
+                return _yt_row_to_dict(row) if row is not None else None
+        except Exception:
+            pass
     rows = _list_by("youtube_connections", "userId", user_id)
     return rows[-1] if rows else None
 
 
 def save_youtube_connection(user_id: str, record: dict) -> dict:
+    updated_at = int(record.get("updatedAt") or now_ms())
     saved = {
         "id": f"yt_{user_id}",
         "userId": user_id,
-        "updatedAt": now_ms(),
+        "updatedAt": updated_at,
         **record,
     }
+    if _use_youtube_db():
+        try:
+            from ..db import SessionLocal
+            from ..models.user import YouTubeConnection
+
+            with SessionLocal() as db:
+                row = (
+                    db.query(YouTubeConnection)
+                    .filter(YouTubeConnection.user_id == user_id)
+                    .first()
+                )
+                if row is None:
+                    raw_subs = record.get("subscriberCount")
+                    row = YouTubeConnection(
+                        user_id=user_id,
+                        refresh_token=str(record.get("refreshToken") or ""),
+                        channel_id=record.get("channelId"),
+                        channel_title=record.get("channelTitle"),
+                        subscriber_count=int(raw_subs) if raw_subs is not None else None,
+                        scope=record.get("scope"),
+                        updated_at=updated_at,
+                    )
+                    db.add(row)
+                else:
+                    if "refreshToken" in record and record.get("refreshToken"):
+                        row.refresh_token = str(record["refreshToken"])
+                    if "channelId" in record:
+                        row.channel_id = record.get("channelId")
+                    if "channelTitle" in record:
+                        row.channel_title = record.get("channelTitle")
+                    if "subscriberCount" in record:
+                        raw_subs = record.get("subscriberCount")
+                        row.subscriber_count = int(raw_subs) if raw_subs is not None else None
+                    if "scope" in record:
+                        row.scope = record.get("scope")
+                    row.updated_at = updated_at
+                db.commit()
+                db.refresh(row)
+                saved = _yt_row_to_dict(row)
+            # Best-effort mirror to JSON only for DB outage fallback.
+            try:
+                with _LOCK:
+                    rows = [r for r in _read("youtube_connections") if r.get("userId") != user_id]
+                    rows.append(saved)
+                    _write("youtube_connections", rows)
+            except Exception:
+                pass
+            return saved
+        except Exception:
+            pass
     with _LOCK:
         rows = [r for r in _read("youtube_connections") if r.get("userId") != user_id]
         rows.append(saved)
@@ -236,11 +379,34 @@ def save_youtube_connection(user_id: str, record: dict) -> dict:
 
 
 def list_youtube_connections() -> list[dict]:
+    if _use_youtube_db():
+        try:
+            from ..db import SessionLocal
+            from ..models.user import YouTubeConnection
+
+            with SessionLocal() as db:
+                rows = db.query(YouTubeConnection).all()
+                return [_yt_row_to_dict(r) for r in rows]
+        except Exception:
+            pass
     with _LOCK:
         return _read("youtube_connections")
 
 
 def delete_youtube_connection(user_id: str, *, expected_refresh_token: Optional[str] = None) -> None:
+    if _use_youtube_db():
+        try:
+            from ..db import SessionLocal
+            from ..models.user import YouTubeConnection
+
+            with SessionLocal() as db:
+                query = db.query(YouTubeConnection).filter(YouTubeConnection.user_id == user_id)
+                if expected_refresh_token is not None:
+                    query = query.filter(YouTubeConnection.refresh_token == expected_refresh_token)
+                query.delete(synchronize_session=False)
+                db.commit()
+        except Exception:
+            pass
     with _LOCK:
         rows = [
             r for r in _read("youtube_connections")
@@ -250,6 +416,49 @@ def delete_youtube_connection(user_id: str, *, expected_refresh_token: Optional[
             )
         ]
         _write("youtube_connections", rows)
+
+
+def migrate_legacy_youtube_connections() -> int:
+    """Copy legacy data/youtube_connections.json rows into the database without overwriting existing rows."""
+    if not _use_youtube_db():
+        return 0
+    with _LOCK:
+        legacy_rows = _read("youtube_connections")
+    if not legacy_rows:
+        return 0
+    migrated = 0
+    from ..db import SessionLocal
+    from ..models.user import YouTubeConnection
+
+    with SessionLocal() as db:
+        for item in legacy_rows:
+            uid = str(item.get("userId") or "").strip()
+            token = str(item.get("refreshToken") or "").strip()
+            if not uid or not token:
+                continue
+            existing = (
+                db.query(YouTubeConnection)
+                .filter(YouTubeConnection.user_id == uid)
+                .first()
+            )
+            if existing is not None:
+                continue
+            raw_subs = item.get("subscriberCount")
+            db.add(
+                YouTubeConnection(
+                    user_id=uid,
+                    refresh_token=token,
+                    channel_id=item.get("channelId"),
+                    channel_title=item.get("channelTitle"),
+                    subscriber_count=int(raw_subs) if raw_subs is not None else None,
+                    scope=item.get("scope"),
+                    updated_at=int(item.get("updatedAt") or now_ms()),
+                )
+            )
+            migrated += 1
+        if migrated:
+            db.commit()
+    return migrated
 
 
 # --- analysis status -------------------------------------------------------

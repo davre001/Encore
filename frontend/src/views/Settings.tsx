@@ -11,6 +11,11 @@ import { DUR, EASE } from "@/lib/motion";
 import { useAuth } from "@/context/AuthContext";
 import * as api from "@/api/client";
 import { formatWhen } from "@/lib/mockProjects";
+import {
+  loadYouTubeStatus,
+  readCachedYouTubeStatus,
+  writeCachedYouTubeStatus,
+} from "@/lib/youtubeCache";
 import type { AiSettings, ReviewWindowHours, SessionItem, YouTubeStatus } from "@/types";
 import {
   defaultSettings,
@@ -76,8 +81,14 @@ export default function Settings() {
   const [mounted, setMounted] = useState(false);
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [youtubeStatus, setYoutubeStatus] = useState<YouTubeStatus | null>(null);
+  const [youtubeStatus, setYoutubeStatus] = useState<YouTubeStatus | null>(() =>
+    readCachedYouTubeStatus(user?.id),
+  );
   const [youtubeBusy, setYoutubeBusy] = useState(false);
+  const [youtubeNotice, setYoutubeNotice] = useState<{
+    tone: "ok" | "err";
+    text: string;
+  } | null>(null);
 
   useEffect(() => {
     setMounted(true);
@@ -131,23 +142,17 @@ export default function Settings() {
         }
       })
       .catch(() => {});
-
-    api
-      .getYouTubeStatus()
-      .then((status) => {
-        setYoutubeStatus(status);
-        setSettings((prev) => ({
-          ...prev,
-          youtubeConnected: status.connected,
-          youtubeChannel: status.channelTitle || prev.youtubeChannel,
-        }));
-      })
-      .catch(() => {});
   }, []);
 
   useEffect(() => {
     const local = loadSettings();
-    setSettings(local);
+    const cachedYt = readCachedYouTubeStatus(user?.id);
+    setSettings({
+      ...local,
+      youtubeConnected: cachedYt ? cachedYt.connected : local.youtubeConnected,
+      youtubeChannel: cachedYt?.channelTitle || local.youtubeChannel,
+    });
+    if (cachedYt) setYoutubeStatus(cachedYt);
     setRulesDraft(local.tenets || "");
     setSavedRules(local.tenets || "");
     setAppliedRules(local.tenets || "");
@@ -157,25 +162,48 @@ export default function Settings() {
     }
 
     syncSettingsFromServer(true);
-  }, [user, syncSettingsFromServer]);
+  }, [user?.id, syncSettingsFromServer]);
 
   useEffect(() => {
+    if (!user?.id) return;
+    const cancel = loadYouTubeStatus(
+      user.id,
+      (status) => {
+        setYoutubeStatus(status);
+        setSettings((prev) => {
+          const nextChannel = status.connected ? (status.channelTitle || prev.youtubeChannel) : "";
+          const next = {
+            ...prev,
+            youtubeConnected: status.connected,
+            youtubeChannel: nextChannel,
+          };
+          saveSettings(next);
+          return next;
+        });
+      },
+      { pollIntervalMs: 60_000 },
+    );
+    return cancel;
+  }, [user?.id]);
+
+  useEffect(() => {
+    let lastRefreshAt = Date.now();
     refreshSessions();
-    const interval = window.setInterval(() => {
-      if (document.visibilityState === "visible") {
-        refreshSessions();
-        syncSettingsFromServer(false);
-      }
-    }, 15_000);
-    const onFocus = () => {
+    const maybeRefresh = (force = false) => {
+      const now = Date.now();
+      if (!force && now - lastRefreshAt < 15_000) return;
+      lastRefreshAt = now;
       refreshSessions();
       syncSettingsFromServer(false);
     };
-    const onVisibility = () => {
+    const interval = window.setInterval(() => {
       if (document.visibilityState === "visible") {
-        refreshSessions();
-        syncSettingsFromServer(false);
+        maybeRefresh(true);
       }
+    }, 45_000);
+    const onFocus = () => maybeRefresh(false);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") maybeRefresh(false);
     };
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVisibility);
@@ -198,12 +226,26 @@ export default function Settings() {
   useEffect(() => {
     if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
-    if (!params.has("youtube")) return;
+    const ytParam = params.get("youtube");
+    if (!ytParam) return;
+    const noticeByStatus: Record<string, { tone: "ok" | "err"; text: string }> = {
+      connected: { tone: "ok", text: "YouTube channel connected and synced." },
+      error: { tone: "err", text: "YouTube authorization was cancelled or returned an error." },
+      expired: { tone: "err", text: "YouTube sign-in session expired. Please try connecting again." },
+      token: { tone: "err", text: "Could not complete YouTube token exchange. Please try again." },
+      no_refresh: {
+        tone: "err",
+        text: "Google did not return an offline refresh token. Remove Encore from your Google account permissions and connect again.",
+      },
+      missing: { tone: "err", text: "Missing authorization response from Google. Please try again." },
+    };
+    setYoutubeNotice(noticeByStatus[ytParam] ?? { tone: "err", text: "YouTube connection could not be completed." });
     void refreshYouTubeStatus().finally(() => {
       const url = new URL(window.location.href);
       url.searchParams.delete("youtube");
       window.history.replaceState({}, "", url.toString());
     });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   function update(partial: Partial<SettingsState>) {
@@ -271,32 +313,55 @@ export default function Settings() {
 
   async function refreshYouTubeStatus() {
     const status = await api.getYouTubeStatus();
+    if (user?.id) writeCachedYouTubeStatus(user.id, status);
     setYoutubeStatus(status);
-    update({
-      youtubeConnected: status.connected,
-      youtubeChannel: status.channelTitle || "",
+    setSettings((prev) => {
+      const next = {
+        ...prev,
+        youtubeConnected: status.connected,
+        youtubeChannel: status.connected ? (status.channelTitle || prev.youtubeChannel) : "",
+      };
+      saveSettings(next);
+      return next;
     });
   }
 
   async function handleConnectYouTube() {
     setYoutubeBusy(true);
+    setYoutubeNotice(null);
     try {
       const { authUrl } = await api.connectYouTube();
       window.location.href = authUrl;
     } catch (err) {
       console.warn("Failed to start YouTube OAuth:", err);
+      setYoutubeNotice({
+        tone: "err",
+        text: err instanceof Error ? err.message : "Failed to start YouTube connection.",
+      });
       setYoutubeBusy(false);
     }
   }
 
   async function handleDisconnectYouTube() {
     setYoutubeBusy(true);
+    setYoutubeNotice(null);
     try {
       const status = await api.disconnectYouTube();
+      if (user?.id) writeCachedYouTubeStatus(user.id, status);
       setYoutubeStatus(status);
-      update({ youtubeConnected: false, youtubeChannel: "" });
+      setSettings((prev) => {
+        const next = { ...prev, youtubeConnected: false, youtubeChannel: "" };
+        saveSettings(next);
+        return next;
+      });
+      setSaved(false);
+      setYoutubeNotice({ tone: "ok", text: "YouTube channel disconnected." });
     } catch (err) {
       console.warn("Failed to disconnect YouTube:", err);
+      setYoutubeNotice({
+        tone: "err",
+        text: err instanceof Error ? err.message : "Failed to disconnect YouTube.",
+      });
     } finally {
       setYoutubeBusy(false);
     }
@@ -360,6 +425,10 @@ export default function Settings() {
     }
   }
 
+  const isYouTubeConnected = youtubeStatus
+    ? youtubeStatus.connected
+    : settings.youtubeConnected;
+
   const channelLabel =
     youtubeStatus?.channelTitle ||
     settings.youtubeChannel ||
@@ -380,42 +449,53 @@ export default function Settings() {
           <div className="panel__head">
             <h2 className="panel__title">YouTube</h2>
             <span className="panel__meta">
-              {settings.youtubeConnected ? "Connected" : "Not connected"}
+              {isYouTubeConnected ? "Connected" : "Not connected"}
             </span>
           </div>
           <div className="youtube-row">
             <div>
               <strong>
-                {settings.youtubeConnected
+                {isYouTubeConnected
                   ? channelLabel
                   : "No channel connected"}
               </strong>
               <span>
-                {settings.youtubeConnected
+                {isYouTubeConnected
                   ? "Shorts uploads and live YouTube analytics use this channel."
                   : "Connect your YouTube channel to publish Shorts and track views."}
               </span>
             </div>
             <button
               type="button"
-              className={`btn btn--small ${settings.youtubeConnected ? "btn--danger" : "btn--primary"}`}
-              disabled={youtubeBusy || (!settings.youtubeConnected && !youtubeStatus?.oauthReady)}
+              className={`btn btn--small ${isYouTubeConnected ? "btn--danger" : "btn--primary"}`}
+              disabled={youtubeBusy || (!isYouTubeConnected && !youtubeStatus?.oauthReady)}
               onClick={
-                settings.youtubeConnected
+                isYouTubeConnected
                   ? handleDisconnectYouTube
                   : handleConnectYouTube
               }
             >
               {youtubeBusy
                 ? "Opening..."
-                : settings.youtubeConnected
+                : isYouTubeConnected
                   ? "Disconnect"
                   : youtubeStatus?.oauthReady
                     ? "Connect"
                     : "Unavailable"}
             </button>
           </div>
-          {!youtubeStatus?.oauthReady && !settings.youtubeConnected ? (
+          {youtubeNotice ? (
+            <p
+              style={{
+                marginTop: "0.75rem",
+                fontSize: "0.84rem",
+                color: youtubeNotice.tone === "ok" ? "var(--success, #22c55e)" : "#f87171",
+              }}
+            >
+              {youtubeNotice.text}
+            </p>
+          ) : null}
+          {!youtubeStatus?.oauthReady && !isYouTubeConnected ? (
             <p className="panel__empty" style={{ marginTop: "0.75rem" }}>
               YouTube sign-in is not configured on this server yet.
             </p>

@@ -14,7 +14,7 @@ import { usePathname, useRouter } from "next/navigation";
 import * as api from "@/api/client";
 import { CookiePanel } from "@/components/ui/cookie-banner-1";
 import { prefetchAnalytics } from "@/lib/analyticsCache";
-import { prefetchYouTubeStatus } from "@/lib/youtubeCache";
+import { clearYouTubeCache, prefetchYouTubeStatus } from "@/lib/youtubeCache";
 import {
   hasLocalDevicePasskey,
   markLocalDevicePasskey,
@@ -198,13 +198,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     let lastCheckedAt = Date.now();
     const verifyActiveSession = (force = false) => {
       const now = Date.now();
-      if (!force && now - lastCheckedAt < 5_000) return;
+      if (!force && now - lastCheckedAt < 15_000) return;
       lastCheckedAt = now;
       applySessionCheck();
     };
     const interval = window.setInterval(() => {
       if (document.visibilityState === "visible") verifyActiveSession(true);
-    }, 15_000);
+    }, 45_000);
     const onFocus = () => verifyActiveSession(false);
     const onVisibility = () => {
       if (document.visibilityState === "visible") verifyActiveSession(false);
@@ -265,6 +265,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       /* ignore */
     }
     prefetchAnalytics(session.user.id);
+    clearYouTubeCache();
     prefetchYouTubeStatus(session.user.id);
     // First time signing in on this device -> prompt to generate a device passkey
     if (supportsPasskeys() && !hasLocalDevicePasskey(session.user.id)) {
@@ -289,6 +290,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch {
       /* ignore */
     }
+    clearYouTubeCache();
     setSessionExpired(false);
     setUser(null);
     setPasskeyPromptUser(null);
