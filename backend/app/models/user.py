@@ -335,3 +335,25 @@ class YouTubeOAuthState(Base):
     expires_at = Column(BigInteger, nullable=False)
     created_at = Column(BigInteger, nullable=False, default=lambda: int(time.time() * 1000))
 
+
+class EphemeralToken(Base):
+    __tablename__ = "ephemeral_tokens"
+
+    namespace = Column(String, primary_key=True, index=True)
+    key = Column(String, primary_key=True, index=True)
+    payload_json = Column(Text, nullable=False, default="{}")
+    expires_at = Column(BigInteger, nullable=False, index=True)
+    created_at = Column(BigInteger, nullable=False, default=lambda: int(time.time() * 1000))
+
+
+class PasskeyCredential(Base):
+    __tablename__ = "passkey_credentials"
+
+    credential_id = Column(String, primary_key=True, index=True)
+    user_id = Column(String, nullable=False, index=True)
+    public_key = Column(Text, nullable=False, default="")
+    device = Column(String, nullable=False, default="Web browser")
+    transports_json = Column(Text, nullable=False, default="[]")
+    created_at = Column(BigInteger, nullable=False, default=lambda: int(time.time() * 1000))
+    last_used_at = Column(BigInteger, nullable=False, default=lambda: int(time.time() * 1000))
+

@@ -441,6 +441,8 @@ export type AdminOverview = {
       lastError?: string;
     };
     databaseDialect?: string;
+    instanceId?: string;
+    workers?: number;
   };
   totals: {
     totalUsers: number;
@@ -459,6 +461,21 @@ export type AdminOverview = {
   };
   posts: Array<AnalyticsPostItem & { userId?: string | null }>;
   signups: Array<{ createdAt: number }>;
+};
+
+export type LoadBalancerStatus = {
+  strategy: string;
+  multiNode: boolean;
+  healthyCount: number;
+  totalCount: number;
+  nodes: Array<{
+    url: string;
+    ok: boolean;
+    status: number;
+    latencyMs: number;
+    instanceId: string | null;
+    workers: number | null;
+  }>;
 };
 
 export type AdminUserRow = {

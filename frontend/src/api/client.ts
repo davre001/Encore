@@ -24,12 +24,22 @@ import type {
   YouTubeStatus,
 } from "../types";
 
+import {
+  fetchBalanced,
+  isMultiBackendEnabled,
+  selectBackendNode,
+} from "../lib/loadBalancer";
+
 const API = "/api";
 const CONFIGURED_BACKEND = process.env.NEXT_PUBLIC_BACKEND_URL?.replace(/\/$/, "");
 /** Direct backend origin for analytics and uploads that bypass the proxy hop. */
 const BACKEND =
   CONFIGURED_BACKEND || "http://127.0.0.1:5000";
-const UPLOAD_API = CONFIGURED_BACKEND?.startsWith("https://") ? `${BACKEND}/api` : API;
+const activeBackendOrigin = () =>
+  isMultiBackendEnabled() ? selectBackendNode().url : BACKEND;
+const UPLOAD_API = CONFIGURED_BACKEND?.startsWith("https://") || isMultiBackendEnabled()
+  ? `${activeBackendOrigin()}/api`
+  : API;
 
 const TOKEN_KEY = "encore.accessToken";
 
@@ -410,7 +420,12 @@ async function fetchWith429Retry(
   input: RequestInfo | URL,
   init?: RequestInit,
 ): Promise<Response> {
-  const res = await fetch(input, init);
+  const urlStr = typeof input === "string" ? input : "";
+  const doFetch = () =>
+    isMultiBackendEnabled() && urlStr.startsWith(`${API}/`)
+      ? fetchBalanced(urlStr.slice(API.length), init)
+      : fetch(input, init);
+  const res = await doFetch();
   if (res.status !== 429) return res;
   const rawRetryAfter = res.headers.get("retry-after");
   const parsed = rawRetryAfter ? Number(rawRetryAfter) : NaN;
@@ -418,7 +433,7 @@ async function fetchWith429Retry(
     ? Math.min(Math.max(parsed * 1000, 1000), 3000)
     : 1200;
   await new Promise((resolve) => setTimeout(resolve, delayMs));
-  return fetch(input, init);
+  return doFetch();
 }
 
 export async function startGitHubAuth(mode: "signin" | "signup" = "signin"): Promise<{ authUrl: string }> {
@@ -1605,4 +1620,11 @@ export async function adminTestEmail(email?: string): Promise<{
     body: JSON.stringify(email ? { email } : {}),
   });
   return handleResponse(res);
+}
+
+export async function getLoadBalancerStatus(): Promise<import("@/types").LoadBalancerStatus> {
+  const res = await fetch("/api/lb/status", {
+    cache: "no-store",
+  });
+  return handleResponse<import("@/types").LoadBalancerStatus>(res);
 }

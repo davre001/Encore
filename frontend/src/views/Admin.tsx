@@ -36,6 +36,7 @@ import type {
   AdminStorageData,
   AdminTeamData,
   AdminUserRow,
+  LoadBalancerStatus,
 } from "@/types";
 
 type AdminTab =
@@ -185,6 +186,7 @@ export default function AdminView() {
   const [notice, setNotice] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
 
   const [overview, setOverview] = useState<AdminOverview | null>(null);
+  const [lbStatus, setLbStatus] = useState<LoadBalancerStatus | null>(null);
   const [team, setTeam] = useState<AdminTeamData | null>(null);
   const [users, setUsers] = useState<AdminUserRow[]>([]);
   const [userSearch, setUserSearch] = useState("");
@@ -289,7 +291,12 @@ export default function AdminView() {
       setNotice(null);
       try {
         if (target === "overview") {
-          setOverview(await api.getAdminOverview());
+          const [ov, lb] = await Promise.all([
+            api.getAdminOverview(),
+            api.getLoadBalancerStatus().catch(() => null),
+          ]);
+          setOverview(ov);
+          setLbStatus(lb);
         } else if (target === "team") {
           setTeam(await api.getAdminTeam());
         } else if (target === "users") {
@@ -739,6 +746,16 @@ export default function AdminView() {
                     Send test email
                   </button>
                 ) : null}
+                {overview.capabilities.instanceId ? (
+                  <span className="admin__badge">
+                    Instance {overview.capabilities.instanceId}
+                  </span>
+                ) : null}
+                {typeof overview.capabilities.workers === "number" ? (
+                  <span className="admin__badge">
+                    {overview.capabilities.workers} worker{overview.capabilities.workers === 1 ? "" : "s"}
+                  </span>
+                ) : null}
                 <span className="admin__badge">
                   <Database className="size-3.5" />
                   {overview.capabilities.databaseDialect || "unknown"}
@@ -767,6 +784,41 @@ export default function AdminView() {
               ))}
             </div>
           </div>
+
+          {lbStatus ? (
+            <div className="admin__card">
+              <div className="admin__card-head">
+                <div>
+                  <h2>Load Balancer Pool</h2>
+                  <p>
+                    Strategy: {lbStatus.strategy} ({lbStatus.healthyCount}/{lbStatus.totalCount}{" "}
+                    healthy node{lbStatus.totalCount === 1 ? "" : "s"})
+                  </p>
+                </div>
+                <span className={`admin__badge ${lbStatus.healthyCount > 0 ? "is-good" : "is-bad"}`}>
+                  {lbStatus.multiNode ? "Multi-node" : "Single-node"}
+                </span>
+              </div>
+              <div className="admin__health-grid">
+                {lbStatus.nodes.map((node) => (
+                  <div key={node.url} className="admin__health-item" style={{ flexDirection: "column", alignItems: "flex-start", gap: "0.35rem" }}>
+                    <div style={{ display: "flex", width: "100%", alignItems: "center", justifyContent: "space-between", gap: "0.5rem" }}>
+                      <span style={{ fontFamily: "var(--font-geist-mono)", fontSize: "0.75rem", wordBreak: "break-all" }}>
+                        {node.url}
+                      </span>
+                      <span className={`admin__badge ${node.ok ? "is-good" : "is-bad"}`}>
+                        {node.ok ? "Online" : "Offline"}
+                      </span>
+                    </div>
+                    <span style={{ fontSize: "0.74rem", color: "#a1a1aa" }}>
+                      {node.latencyMs} ms{node.instanceId ? ` | ${node.instanceId}` : ""}
+                      {typeof node.workers === "number" ? ` | ${node.workers}w` : ""}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
         </section>
       ) : null}
 

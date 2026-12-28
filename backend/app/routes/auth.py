@@ -51,7 +51,7 @@ from ..models.user import (
     Project,
     User,
 )
-from ..services import minds, notifications as notifications_service, passkeys, sessions
+from ..services import ephemeral_store, minds, notifications as notifications_service, passkeys, sessions
 from ..services.email import (
     EMAIL_DEBUG_LOG_CODES,
     email_configured,
@@ -561,11 +561,20 @@ def request_deactivation_code(
         raise HTTPException(status_code=404, detail="User not found.")
 
     _DEACTIVATION_VERIFIED.pop(user.id, None)
+    ephemeral_store.delete("deactivation_verified", user.id, db=db)
     code = generate_six_digit_code()
+    ephemeral_store.put(
+        "deactivation_otp",
+        user.id,
+        {"code": code, "reason": reason[:500]},
+        15 * 60,
+        db=db,
+    )
     _DEACTIVATION_CODES[user.id] = (code, time.time() + 15 * 60, reason[:500])
 
     sent = send_account_deactivation_code(user.email, code)
     if not sent:
+        ephemeral_store.delete("deactivation_otp", user.id, db=db)
         _DEACTIVATION_CODES.pop(user.id, None)
         if not email_configured() and not EMAIL_DEBUG_LOG_CODES:
             raise HTTPException(
@@ -585,9 +594,30 @@ def request_deactivation_code(
 def verify_deactivation_code(
     body: _DeactivateVerifyCodeBody,
     user_id: str = Depends(get_user_id),
+    db: Session = Depends(get_db),
 ) -> MessageResponse:
     """Verify the 6-digit deactivation OTP before collecting the exit reason."""
     code = body.code.strip()
+    shared = ephemeral_store.get("deactivation_otp", user_id, db=db)
+    if shared and shared.get("code"):
+        stored_code = str(shared["code"])
+        if not secrets.compare_digest(stored_code, code):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid or expired verification code.",
+            )
+        ephemeral_store.delete("deactivation_otp", user_id, db=db)
+        ephemeral_store.put(
+            "deactivation_verified",
+            user_id,
+            {"reason": str(shared.get("reason") or "")},
+            15 * 60,
+            db=db,
+        )
+        _DEACTIVATION_CODES.pop(user_id, None)
+        _DEACTIVATION_VERIFIED[user_id] = time.time() + 15 * 60
+        return MessageResponse(message="Verification code confirmed.")
+
     entry = _DEACTIVATION_CODES.get(user_id)
     if not entry:
         raise HTTPException(
@@ -615,24 +645,37 @@ def confirm_account_deactivation(
 ) -> MessageResponse:
     """Step 2: after OTP verification, record reason and schedule deletion in 7 days."""
     now_ts = time.time()
+    shared_verified = ephemeral_store.get("deactivation_verified", user_id, db=db)
     verified_expires = _DEACTIVATION_VERIFIED.get(user_id)
-    has_verified = verified_expires is not None and now_ts <= verified_expires
-    stored_reason = ""
+    has_verified = shared_verified is not None or (
+        verified_expires is not None and now_ts <= verified_expires
+    )
+    stored_reason = str(shared_verified.get("reason") or "") if shared_verified else ""
 
     if not has_verified:
         code = (body.code or "").strip()
-        entry = _DEACTIVATION_CODES.get(user_id)
-        if not entry:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Verification expired. Please request a new code.",
-            )
-        stored_code, expires_at, stored_reason = entry
-        if now_ts > expires_at or not code or not secrets.compare_digest(stored_code, code):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Verification expired. Please request a new code.",
-            )
+        shared_otp = ephemeral_store.get("deactivation_otp", user_id, db=db)
+        if shared_otp and shared_otp.get("code"):
+            stored_code = str(shared_otp["code"])
+            stored_reason = str(shared_otp.get("reason") or "")
+            if not code or not secrets.compare_digest(stored_code, code):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Verification expired. Please request a new code.",
+                )
+        else:
+            entry = _DEACTIVATION_CODES.get(user_id)
+            if not entry:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Verification expired. Please request a new code.",
+                )
+            stored_code, expires_at, stored_reason = entry
+            if now_ts > expires_at or not code or not secrets.compare_digest(stored_code, code):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Verification expired. Please request a new code.",
+                )
 
     reason = (body.reason or stored_reason or "").strip()
     if not reason:
@@ -645,6 +688,8 @@ def confirm_account_deactivation(
     if not user:
         raise HTTPException(status_code=404, detail="User not found.")
 
+    ephemeral_store.delete("deactivation_verified", user_id, db=db)
+    ephemeral_store.delete("deactivation_otp", user_id, db=db)
     _DEACTIVATION_VERIFIED.pop(user_id, None)
     _DEACTIVATION_CODES.pop(user_id, None)
     now_ms = int(now_ts * 1000)
@@ -1015,18 +1060,15 @@ def github_oauth_status() -> dict:
 
 
 @router.get("/github/start")
-def github_oauth_start(mode: str = "signin") -> dict:
+def github_oauth_start(mode: str = "signin", db: Session = Depends(get_db)) -> dict:
     if not (GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="GitHub sign-in is not configured yet. Set GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET in backend/.env.",
         )
     state = secrets.token_urlsafe(24)
-    now = time.time()
-    for k in [k for k, (exp, _) in _GITHUB_STATES.items() if exp < now]:
-        _GITHUB_STATES.pop(k, None)
     return_path = "/signup" if mode == "signup" else "/signin"
-    _GITHUB_STATES[state] = (now + 300, return_path)
+    ephemeral_store.put("github_state", state, {"returnPath": return_path}, 300, db=db)
 
     params = urlencode(
         {
@@ -1047,8 +1089,8 @@ def github_oauth_callback(
     error: str | None = None,
     db: Session = Depends(get_db),
 ) -> RedirectResponse:
-    state_entry = _GITHUB_STATES.pop(state, None) if state else None
-    exp, return_path = state_entry if state_entry else (None, "/signin")
+    shared_state = ephemeral_store.pop("github_state", state, db=db) if state else None
+    return_path = str(shared_state.get("returnPath") or "/signin") if shared_state else "/signin"
     frontend_auth = f"{FRONTEND_ORIGIN.rstrip('/')}{return_path}"
     if error == "access_denied":
         return RedirectResponse(f"{frontend_auth}?github_error=cancelled")
@@ -1056,7 +1098,7 @@ def github_oauth_callback(
         return RedirectResponse(f"{frontend_auth}?github_error=oauth_error")
     if not code or not state:
         return RedirectResponse(f"{frontend_auth}?github_error=cancelled")
-    if not exp or exp < time.time():
+    if not shared_state:
         return RedirectResponse(f"{frontend_auth}?github_error=expired")
 
     try:
@@ -1133,7 +1175,13 @@ def github_oauth_callback(
 
     auth_res = _auth_response(user, request)
     handoff = secrets.token_urlsafe(24)
-    _GITHUB_HANDOFFS[handoff] = (time.time() + 180, auth_res.model_dump(by_alias=True))
+    ephemeral_store.put(
+        "github_handoff",
+        handoff,
+        {"payload": auth_res.model_dump(by_alias=True)},
+        180,
+        db=db,
+    )
     return RedirectResponse(f"{frontend_auth}?github_code={handoff}")
 
 
@@ -1142,14 +1190,15 @@ class _GitHubExchangeBody(BaseModel):
 
 
 @router.post("/github/exchange", response_model=AuthResponse)
-def github_oauth_exchange(body: _GitHubExchangeBody, response: Response) -> AuthResponse:
-    now = time.time()
-    for k in [k for k, (exp, _) in _GITHUB_HANDOFFS.items() if exp < now]:
-        _GITHUB_HANDOFFS.pop(k, None)
-    entry = _GITHUB_HANDOFFS.pop(body.code, None)
-    if not entry or entry[0] < now:
+def github_oauth_exchange(
+    body: _GitHubExchangeBody,
+    response: Response,
+    db: Session = Depends(get_db),
+) -> AuthResponse:
+    entry = ephemeral_store.pop("github_handoff", body.code, db=db)
+    if not entry or not entry.get("payload"):
         raise HTTPException(status_code=400, detail="GitHub sign-in link expired. Please try again.")
-    payload = entry[1]
+    payload = entry["payload"]
     _set_session_cookie(response, payload["accessToken"])
     return AuthResponse.model_validate(payload)
 
@@ -1184,8 +1233,11 @@ class _PasskeyLoginVerify(BaseModel):
 
 
 @router.get("/passkey/status")
-def passkey_status(user_id: str = Depends(get_user_id)) -> dict:
-    items = passkeys.list_user_passkeys(user_id)
+def passkey_status(
+    user_id: str = Depends(get_user_id),
+    db: Session = Depends(get_db),
+) -> dict:
+    items = passkeys.list_user_passkeys(user_id, db=db)
     return {
         "hasPasskey": len(items) > 0,
         "count": len(items),
@@ -1206,8 +1258,8 @@ def passkey_register_options(
     if not user:
         raise HTTPException(status_code=404, detail="User not found.")
 
-    challenge = passkeys.issue_challenge("register", user_id=user.id)
-    existing = passkeys.list_user_passkeys(user.id)
+    challenge = passkeys.issue_challenge("register", user_id=user.id, db=db)
+    existing = passkeys.list_user_passkeys(user.id, db=db)
     return {
         "challenge": challenge,
         "rp": {"name": "Encore", "id": _rp_id_from_request(request)},
@@ -1238,6 +1290,7 @@ def passkey_register_verify(
     body: _PasskeyRegisterVerify,
     request: Request,
     user_id: str = Depends(get_user_id),
+    db: Session = Depends(get_db),
 ) -> MessageResponse:
     try:
         client_data = _decode_client_data(body.clientDataJSON)
@@ -1248,7 +1301,7 @@ def passkey_register_verify(
         raise HTTPException(status_code=400, detail="Unexpected passkey ceremony type.")
 
     challenge = str(client_data.get("challenge") or "")
-    if not passkeys.consume_challenge(challenge, "register", expected_user_id=user_id):
+    if not passkeys.consume_challenge(challenge, "register", expected_user_id=user_id, db=db):
         raise HTTPException(status_code=400, detail="Passkey challenge expired or invalid.")
 
     passkeys.save_passkey(
@@ -1257,6 +1310,7 @@ def passkey_register_verify(
         public_key=body.publicKey,
         device=sessions.parse_device(request.headers.get("user-agent")),
         transports=body.transports,
+        db=db,
     )
     return MessageResponse(message="Passkey registered for this device.")
 
@@ -1267,14 +1321,14 @@ def passkey_login_options(
     request: Request,
     db: Session = Depends(get_db),
 ) -> dict:
-    challenge = passkeys.issue_challenge("login")
+    challenge = passkeys.issue_challenge("login", db=db)
     allow_credentials: list[dict] = []
     if body.email:
         user = _find_user_by_email(db, body.email)
         if user:
             allow_credentials = [
                 {"id": p["credentialId"], "type": "public-key"}
-                for p in passkeys.list_user_passkeys(user.id)
+                for p in passkeys.list_user_passkeys(user.id, db=db)
             ]
     return {
         "challenge": challenge,
@@ -1301,10 +1355,10 @@ def passkey_login_verify(
         raise HTTPException(status_code=400, detail="Unexpected passkey ceremony type.")
 
     challenge = str(client_data.get("challenge") or "")
-    if not passkeys.consume_challenge(challenge, "login"):
+    if not passkeys.consume_challenge(challenge, "login", db=db):
         raise HTTPException(status_code=400, detail="Passkey challenge expired or invalid.")
 
-    cred = passkeys.find_by_credential_id(body.credentialId)
+    cred = passkeys.find_by_credential_id(body.credentialId, db=db)
     if not cred:
         raise HTTPException(status_code=401, detail="Passkey not recognized on this account.")
 
@@ -1314,7 +1368,7 @@ def passkey_login_verify(
 
     _ensure_not_suspended(user)
     _reactivate_if_deactivated(db, user)
-    passkeys.touch_passkey(body.credentialId)
+    passkeys.touch_passkey(body.credentialId, db=db)
     return _auth_response(user, request, response)
 
 
@@ -1334,7 +1388,7 @@ class _EmailCodeVerify(BaseModel):
 
 
 @router.post("/email/request-code", response_model=MessageResponse)
-def request_email_code(body: _EmailCodeRequest) -> MessageResponse:
+def request_email_code(body: _EmailCodeRequest, db: Session = Depends(get_db)) -> MessageResponse:
     email = body.email.strip().lower()
     if not email or "@" not in email:
         raise HTTPException(
@@ -1343,10 +1397,12 @@ def request_email_code(body: _EmailCodeRequest) -> MessageResponse:
         )
 
     code = generate_six_digit_code()
+    ephemeral_store.put("email_login_otp", email, {"code": code}, 15 * 60, db=db)
     _EMAIL_LOGIN_CODES[email] = (code, time.time() + 15 * 60)
 
     sent = send_email_login_code(email, code)
     if not sent:
+        ephemeral_store.delete("email_login_otp", email, db=db)
         _EMAIL_LOGIN_CODES.pop(email, None)
         if not email_configured() and not EMAIL_DEBUG_LOG_CODES:
             raise HTTPException(
@@ -1373,20 +1429,29 @@ def verify_email_code(
     email = body.email.strip().lower()
     code = body.code.strip()
 
-    entry = _EMAIL_LOGIN_CODES.get(email)
-    if not entry:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid or expired verification code.",
-        )
-    stored_code, expires_at = entry
-    if time.time() > expires_at or not secrets.compare_digest(stored_code, code):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid or expired verification code.",
-        )
-
-    _EMAIL_LOGIN_CODES.pop(email, None)
+    shared = ephemeral_store.get("email_login_otp", email, db=db)
+    if shared and shared.get("code"):
+        if not secrets.compare_digest(str(shared["code"]), code):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid or expired verification code.",
+            )
+        ephemeral_store.delete("email_login_otp", email, db=db)
+        _EMAIL_LOGIN_CODES.pop(email, None)
+    else:
+        entry = _EMAIL_LOGIN_CODES.get(email)
+        if not entry:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid or expired verification code.",
+            )
+        stored_code, expires_at = entry
+        if time.time() > expires_at or not secrets.compare_digest(stored_code, code):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid or expired verification code.",
+            )
+        _EMAIL_LOGIN_CODES.pop(email, None)
 
     user = _find_user_by_email(db, email)
     if user:
@@ -1425,7 +1490,11 @@ class _MagicLinkVerify(BaseModel):
 
 
 @router.post("/email/magic-link", response_model=MessageResponse)
-def request_magic_link(body: _MagicLinkRequest, request: Request) -> MessageResponse:
+def request_magic_link(
+    body: _MagicLinkRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> MessageResponse:
     email = body.email.strip().lower()
     if not email or "@" not in email:
         raise HTTPException(
@@ -1433,17 +1502,14 @@ def request_magic_link(body: _MagicLinkRequest, request: Request) -> MessageResp
             detail="A valid email address is required.",
         )
 
-    now = time.time()
-    expired = [tok for tok, (_, exp) in _MAGIC_LINK_TOKENS.items() if now > exp]
-    for tok in expired:
-        _MAGIC_LINK_TOKENS.pop(tok, None)
-
     token = secrets.token_urlsafe(32)
-    _MAGIC_LINK_TOKENS[token] = (email, now + 15 * 60)
+    ephemeral_store.put("magic_link", token, {"email": email}, 15 * 60, db=db)
+    _MAGIC_LINK_TOKENS[token] = (email, time.time() + 15 * 60)
 
     login_url = f"{_frontend_origin_for_request(request)}/signin?magic_token={token}"
     sent = send_magic_login_link_email(email, login_url)
     if not sent:
+        ephemeral_store.delete("magic_link", token, db=db)
         _MAGIC_LINK_TOKENS.pop(token, None)
         if not email_configured() and not EMAIL_DEBUG_LOG_CODES:
             raise HTTPException(
@@ -1468,18 +1534,23 @@ def verify_magic_link(
     db: Session = Depends(get_db),
 ) -> AuthResponse:
     token = body.token.strip()
-    entry = _MAGIC_LINK_TOKENS.pop(token, None)
-    if not entry:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="This sign-in link is invalid or has expired. Please request a new one.",
-        )
-    email, expires_at = entry
-    if time.time() > expires_at:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="This sign-in link is invalid or has expired. Please request a new one.",
-        )
+    shared = ephemeral_store.pop("magic_link", token, db=db)
+    if shared and shared.get("email"):
+        email = str(shared["email"])
+        _MAGIC_LINK_TOKENS.pop(token, None)
+    else:
+        entry = _MAGIC_LINK_TOKENS.pop(token, None)
+        if not entry:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="This sign-in link is invalid or has expired. Please request a new one.",
+            )
+        email, expires_at = entry
+        if time.time() > expires_at:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="This sign-in link is invalid or has expired. Please request a new one.",
+            )
 
     user = _find_user_by_email(db, email)
     if user:

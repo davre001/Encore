@@ -10,6 +10,7 @@ interactive Swagger UI at /docs (ReDoc at /redoc, raw schema at /openapi.json).
 Run with `python -m app` (binds :5000) or the uvicorn CLI.
 """
 
+import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -20,7 +21,15 @@ from .config import CORS_ORIGINS, capabilities
 from . import storage
 from .db import init_db
 from .services.email import email_capabilities
-from .services import review_mailer, sessions
+from .services import ephemeral_store, passkeys, review_mailer, sessions
+
+INSTANCE_ID = (
+    os.getenv("RENDER_INSTANCE_ID") or os.getenv("HOSTNAME") or f"pid-{os.getpid()}"
+).strip()
+try:
+    WORKERS_COUNT = max(1, int(os.getenv("WEB_CONCURRENCY", "1") or "1"))
+except ValueError:
+    WORKERS_COUNT = 1
 from .routes import (
     admin,
     analytics,
@@ -50,6 +59,10 @@ async def lifespan(_app: FastAPI):
     except Exception:
         pass
     try:
+        passkeys.migrate_legacy_passkeys()
+    except Exception:
+        pass
+    try:
         admin.sync_bootstrap_admins()
     except Exception:
         pass
@@ -68,6 +81,10 @@ async def lifespan(_app: FastAPI):
         while not stop_event.wait(3600):
             try:
                 auth.purge_expired_deactivated_accounts()
+            except Exception:
+                pass
+            try:
+                ephemeral_store.prune_expired()
             except Exception:
                 pass
 
@@ -99,8 +116,20 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["X-Analytics-Refreshing", "X-YouTube-Refreshing", "X-Admin-StepUp-Required"],
+    expose_headers=[
+        "X-Analytics-Refreshing",
+        "X-YouTube-Refreshing",
+        "X-Admin-StepUp-Required",
+        "X-Encore-Instance",
+    ],
 )
+
+
+@app.middleware("http")
+async def attach_instance_header(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Encore-Instance"] = INSTANCE_ID
+    return response
 
 
 @app.exception_handler(Exception)
@@ -116,12 +145,30 @@ async def root() -> RedirectResponse:
     return RedirectResponse(url="/docs")
 
 
+@app.get("/api/health/live", tags=["meta"])
+async def health_live() -> JSONResponse:
+    """Fast zero-I/O liveness probe for Render and load balancers."""
+    return JSONResponse(
+        content={
+            "status": "ok",
+            "instanceId": INSTANCE_ID,
+            "workers": WORKERS_COUNT,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @app.get("/api/health", tags=["meta"])
 async def health() -> dict:
     """What's real vs. simulated right now - reflects installed tools/keys."""
     caps = capabilities()
     caps["email"] = email_capabilities()
-    return {"status": "ok", "capabilities": caps}
+    return {
+        "status": "ok",
+        "instanceId": INSTANCE_ID,
+        "workers": WORKERS_COUNT,
+        "capabilities": caps,
+    }
 
 
 app.include_router(auth.router, prefix="/api/auth", tags=["auth"])

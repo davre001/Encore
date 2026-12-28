@@ -3,10 +3,22 @@ services:
     name: encore-backend
     runtime: python
     rootDir: backend
+    healthCheckPath: /api/health/live
     buildCommand: pip install -r requirements.txt -r requirements-optional.txt
-    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers ${WEB_CONCURRENCY:-2}
+    # To enable horizontal load balancing across multiple Render instances (paid plans),
+    # uncomment numInstances or scale via the Render Dashboard -> Scaling tab.
+    # numInstances: 2
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.9
       - key: HOST
         value: 0.0.0.0
+      - key: WEB_CONCURRENCY
+        value: "2"
+      - key: DB_POOL_SIZE
+        value: "5"
+      - key: DB_MAX_OVERFLOW
+        value: "10"
+      - key: DB_POOL_RECYCLE
+        value: "300"

@@ -40,11 +40,19 @@ else:
     connect_args = {"check_same_thread": False}
 
 try:
+    pool_kwargs: dict = {}
+    if db_url.startswith("postgresql"):
+        pool_kwargs = {
+            "pool_size": max(1, int(os.getenv("DB_POOL_SIZE", "5"))),
+            "max_overflow": max(0, int(os.getenv("DB_MAX_OVERFLOW", "10"))),
+            "pool_recycle": max(60, int(os.getenv("DB_POOL_RECYCLE", "300"))),
+            "pool_timeout": max(1, int(os.getenv("DB_POOL_TIMEOUT", "10"))),
+        }
     engine = create_engine(
         db_url,
         connect_args=connect_args,
         pool_pre_ping=True,
-        **({"pool_timeout": 5} if db_url.startswith("postgresql") else {}),
+        **pool_kwargs,
     )
 except Exception as e:
     logger.warning(f"Could not connect to configured DATABASE_URL ({e}), falling back to SQLite.")

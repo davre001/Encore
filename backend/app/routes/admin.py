@@ -58,6 +58,7 @@ from ..models.user import (
 from ..services import (
     editorial_dna,
     email as email_service,
+    ephemeral_store,
     notifications as notifications_service,
     passkeys,
     playbook,
@@ -270,11 +271,12 @@ def admin_test_email(
 def admin_auth_status(
     request: Request,
     ctx: dict = Depends(require_admin_user),
+    db: Session = Depends(get_db),
 ) -> dict:
     user: User = ctx["user"]
     sid = ctx["claims"].get("sid")
     step_claims = extract_admin_stepup_claims(request, user.id, str(sid) if sid else None)
-    user_passkeys = passkeys.list_user_passkeys(user.id)
+    user_passkeys = passkeys.list_user_passkeys(user.id, db=db)
     return {
         "isAdmin": True,
         "role": ctx["role"],
@@ -296,20 +298,35 @@ class _AdminOtpVerifyBody(BaseModel):
 @router.post("/auth/otp/request")
 def admin_otp_request(
     ctx: dict = Depends(require_admin_user),
+    db: Session = Depends(get_db),
 ) -> dict:
     user: User = ctx["user"]
     now = time.time()
-    prev = _ADMIN_OTP_CODES.get(user.id)
-    if prev and now - prev[2] < 15:
+    prev_shared = ephemeral_store.get("admin_stepup_otp", user.id, db=db)
+    prev_mem = _ADMIN_OTP_CODES.get(user.id)
+    prev_requested_at = (
+        float(prev_shared.get("requestedAt") or 0)
+        if prev_shared
+        else (float(prev_mem[2]) if prev_mem else 0.0)
+    )
+    if prev_requested_at and now - prev_requested_at < 15:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Please wait a few seconds before requesting another code.",
         )
 
     code = email_service.generate_six_digit_code()
+    ephemeral_store.put(
+        "admin_stepup_otp",
+        user.id,
+        {"code": code, "requestedAt": now},
+        10 * 60,
+        db=db,
+    )
     _ADMIN_OTP_CODES[user.id] = (code, now + 10 * 60, now)
     sent = email_service.send_admin_stepup_code(user.email, code)
     if not sent:
+        ephemeral_store.delete("admin_stepup_otp", user.id, db=db)
         _ADMIN_OTP_CODES.pop(user.id, None)
         reason = email_service.get_last_email_error()
         detail = (
@@ -334,18 +351,24 @@ def admin_otp_verify(
 ) -> dict:
     user: User = ctx["user"]
     code = (body.code or "").strip()
-    entry = _ADMIN_OTP_CODES.get(user.id)
-    if not entry:
+    shared = ephemeral_store.get("admin_stepup_otp", user.id, db=db)
+    stored_code = ""
+    if shared and shared.get("code"):
+        stored_code = str(shared["code"])
+    else:
+        entry = _ADMIN_OTP_CODES.get(user.id)
+        if not entry or time.time() > entry[1]:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid or expired verification code.",
+            )
+        stored_code = entry[0]
+    if not code or not secrets.compare_digest(stored_code, code):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid or expired verification code.",
         )
-    stored_code, expires_at, _requested_at = entry
-    if time.time() > expires_at or not code or not secrets.compare_digest(stored_code, code):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid or expired verification code.",
-        )
+    ephemeral_store.delete("admin_stepup_otp", user.id, db=db)
     _ADMIN_OTP_CODES.pop(user.id, None)
     return _issue_stepup_response(
         response=response,
@@ -362,15 +385,16 @@ def admin_otp_verify(
 def admin_passkey_options(
     request: Request,
     ctx: dict = Depends(require_admin_user),
+    db: Session = Depends(get_db),
 ) -> dict:
     user: User = ctx["user"]
-    items = passkeys.list_user_passkeys(user.id)
+    items = passkeys.list_user_passkeys(user.id, db=db)
     if not items:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="No passkey is registered on this account yet. Use Email OTP instead.",
         )
-    challenge = passkeys.issue_challenge("admin_stepup", user_id=user.id)
+    challenge = passkeys.issue_challenge("admin_stepup", user_id=user.id, db=db)
     return {
         "challenge": challenge,
         "rpId": _rp_id_from_request(request),
@@ -403,12 +427,12 @@ def admin_passkey_verify(
     if client_data.get("type") != "webauthn.get":
         raise HTTPException(status_code=400, detail="Unexpected passkey ceremony type.")
     challenge = str(client_data.get("challenge") or "")
-    if not passkeys.consume_challenge(challenge, "admin_stepup", expected_user_id=user.id):
+    if not passkeys.consume_challenge(challenge, "admin_stepup", expected_user_id=user.id, db=db):
         raise HTTPException(status_code=400, detail="Passkey challenge expired or invalid.")
-    cred = passkeys.find_by_credential_id(body.credentialId)
+    cred = passkeys.find_by_credential_id(body.credentialId, db=db)
     if not cred or cred.get("userId") != user.id:
         raise HTTPException(status_code=403, detail="Passkey does not belong to this admin account.")
-    passkeys.touch_passkey(body.credentialId)
+    passkeys.touch_passkey(body.credentialId, db=db)
     return _issue_stepup_response(
         response=response,
         user=user,
@@ -899,6 +923,13 @@ def admin_overview(
     caps = capabilities()
     caps["email"] = email_service.email_capabilities()
     caps["databaseDialect"] = engine.dialect.name
+    caps["instanceId"] = (
+        os.getenv("RENDER_INSTANCE_ID") or os.getenv("HOSTNAME") or f"pid-{os.getpid()}"
+    ).strip()
+    try:
+        caps["workers"] = max(1, int(os.getenv("WEB_CONCURRENCY", "1") or "1"))
+    except ValueError:
+        caps["workers"] = 1
 
     posts_payload = [
         {
