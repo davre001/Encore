@@ -212,6 +212,90 @@ class LoadBalancingReadinessTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("instanceId", body)
             self.assertIn("workers", body)
 
+    async def test_github_oauth_production_origin_redirect_and_next_preservation(self):
+        from urllib.parse import parse_qs, urlparse
+        from unittest.mock import MagicMock
+
+        with (
+            patch.object(auth_routes, "GITHUB_CLIENT_ID", "gh_prod_id"),
+            patch.object(auth_routes, "GITHUB_CLIENT_SECRET", "gh_prod_secret"),
+            patch.object(auth_routes, "GITHUB_REDIRECT_URI", "http://127.0.0.1:5000/api/auth/github/callback"),
+            patch.object(auth_routes, "CORS_ORIGINS", ["https://encore-dun-eight.vercel.app"]),
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=self.app),
+                base_url="http://test",
+                follow_redirects=False,
+            ) as client:
+                start_res = await client.get(
+                    "/api/auth/github/start",
+                    params={"mode": "signin", "next": "/admin/invite?token=abc"},
+                    headers={"Origin": "https://encore-dun-eight.vercel.app"},
+                )
+                self.assertEqual(start_res.status_code, 200)
+                auth_url = start_res.json()["authUrl"]
+                qs = parse_qs(urlparse(auth_url).query)
+                self.assertEqual(
+                    qs["redirect_uri"][0],
+                    "https://encore-dun-eight.vercel.app/api/auth/github/callback",
+                )
+                state = qs["state"][0]
+
+                token_resp = MagicMock()
+                token_resp.json.return_value = {"access_token": "gh_tok_1"}
+                profile_resp = MagicMock()
+                profile_resp.json.return_value = {
+                    "id": 999,
+                    "email": "ghuser@example.com",
+                    "name": "GH User",
+                    "avatar_url": "https://avatars.githubusercontent.com/u/999",
+                }
+                fake_client = MagicMock()
+                fake_client.__enter__.return_value = fake_client
+                fake_client.__exit__.return_value = False
+                fake_client.post.return_value = token_resp
+                fake_client.get.return_value = profile_resp
+
+                with patch.object(auth_routes.httpx, "Client", return_value=fake_client):
+                    cb_res = await client.get(
+                        "/api/auth/github/callback",
+                        params={"code": "gh_code_1", "state": state},
+                    )
+                self.assertEqual(cb_res.status_code, 307)
+                location = cb_res.headers["location"]
+                self.assertTrue(location.startswith("https://encore-dun-eight.vercel.app/signin?"))
+                loc_qs = parse_qs(urlparse(location).query)
+                self.assertEqual(loc_qs["next"][0], "/admin/invite?token=abc")
+                handoff_code = loc_qs["github_code"][0]
+
+                # Exchange handoff code for session
+                ex_res = await client.post("/api/auth/github/exchange", json={"code": handoff_code})
+                self.assertEqual(ex_res.status_code, 200)
+                self.assertEqual(ex_res.json()["user"]["email"], "ghuser@example.com")
+
+                # Suspended user redirects cleanly instead of crashing with 403
+                with self.TestingSessionLocal() as db:
+                    u = db.query(User).filter(User.email == "ghuser@example.com").first()
+                    u.suspended = True
+                    db.commit()
+
+                start2 = await client.get(
+                    "/api/auth/github/start",
+                    params={"mode": "signin"},
+                    headers={"Origin": "https://encore-dun-eight.vercel.app"},
+                )
+                state2 = parse_qs(urlparse(start2.json()["authUrl"]).query)["state"][0]
+                with patch.object(auth_routes.httpx, "Client", return_value=fake_client):
+                    cb_susp = await client.get(
+                        "/api/auth/github/callback",
+                        params={"code": "gh_code_2", "state": state2},
+                    )
+                self.assertEqual(cb_susp.status_code, 307)
+                self.assertEqual(
+                    cb_susp.headers["location"],
+                    "https://encore-dun-eight.vercel.app/signin?github_error=suspended",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

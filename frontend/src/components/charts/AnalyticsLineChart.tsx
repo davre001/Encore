@@ -11,6 +11,12 @@ import {
   ChartTooltip,
 } from '@/components/ui/line-charts-6';
 import type { AnalyticsRange } from '@/components/charts/WeeklyPostsChart';
+import {
+  getCalendarPeriod,
+  getMonthDays,
+  getPeriodMonths,
+  getWeekDays,
+} from '@/lib/analyticsPeriods';
 import type { AnalyticsPostItem } from '@/types';
 import { cn } from '@/lib/utils';
 
@@ -40,13 +46,6 @@ type MetricDef = {
 };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-
-const RANGE_DAYS: Record<AnalyticsRange, number> = {
-  week: 7,
-  month: 30,
-  '6m': 183,
-  year: 365,
-};
 
 const chartConfig = {
   views: {
@@ -108,13 +107,8 @@ function finalizePoints(points: Point[]): Point[] {
 }
 
 function buildSeries(posts: AnalyticsPostItem[], range: AnalyticsRange): Point[] {
-  const now = new Date();
-  now.setHours(0, 0, 0, 0);
-
   if (range === 'week') {
-    const points = Array.from({ length: 7 }, (_, i) => {
-      const d = new Date(now);
-      d.setDate(now.getDate() - (6 - i));
+    const points = getWeekDays().map((d) => {
       const label = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
       return { key: dayKey(d), point: emptyPoint(label, label) };
     });
@@ -128,31 +122,34 @@ function buildSeries(posts: AnalyticsPostItem[], range: AnalyticsRange): Point[]
   }
 
   if (range === 'month') {
-    const bucketCount = 10;
+    const days = getMonthDays();
     const spanDays = 3;
-    const endMs = now.getTime() + DAY_MS;
-    const startMs = endMs - bucketCount * spanDays * DAY_MS;
-    const points = Array.from({ length: bucketCount }, (_, i) => {
-      const bStart = new Date(startMs + i * spanDays * DAY_MS);
-      const bEnd = new Date(startMs + (i + 1) * spanDays * DAY_MS - 1);
+    const chunks: Array<{ startMs: number; endMs: number; point: Point }> = [];
+    for (let i = 0; i < days.length; i += spanDays) {
+      const bStart = days[i];
+      const bEndDay = days[Math.min(days.length - 1, i + spanDays - 1)];
+      const startMs = bStart.getTime();
+      const endMs = bEndDay.getTime() + DAY_MS;
       const startLabel = bStart.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-      const endLabel = bEnd.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-      return emptyPoint(startLabel, `${startLabel} – ${endLabel}`);
-    });
-    for (const post of posts) {
-      if (!post.publishedAt || post.publishedAt < startMs || post.publishedAt >= endMs) continue;
-      const idx = Math.min(
-        bucketCount - 1,
-        Math.floor((post.publishedAt - startMs) / (spanDays * DAY_MS)),
-      );
-      addPost(points[idx], post);
+      const endLabel = bEndDay.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+      chunks.push({
+        startMs,
+        endMs,
+        point: emptyPoint(
+          startLabel,
+          startLabel === endLabel ? startLabel : `${startLabel} to ${endLabel}`,
+        ),
+      });
     }
-    return finalizePoints(points);
+    for (const post of posts) {
+      if (!post.publishedAt) continue;
+      const target = chunks.find((c) => post.publishedAt! >= c.startMs && post.publishedAt! < c.endMs);
+      if (target) addPost(target.point, post);
+    }
+    return finalizePoints(chunks.map((c) => c.point));
   }
 
-  const monthsCount = range === '6m' ? 6 : 12;
-  const points = Array.from({ length: monthsCount }, (_, i) => {
-    const d = new Date(now.getFullYear(), now.getMonth() - (monthsCount - 1 - i), 1);
+  const points = getPeriodMonths(range).map((d) => {
     const label = d.toLocaleDateString('en-US', { month: 'short' });
     const tooltipLabel = d.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
     return { key: monthKey(d), point: emptyPoint(label, tooltipLabel) };
@@ -250,15 +247,20 @@ export default function AnalyticsLineChart({
   const [selectedMetric, setSelectedMetric] = useState<MetricKey>('views');
 
   const { series, metrics } = useMemo(() => {
-    const windowMs = RANGE_DAYS[range] * DAY_MS;
-    const nowMs = Date.now();
-    const curStart = nowMs - windowMs;
-    const prevStart = curStart - windowMs;
+    const period = getCalendarPeriod(range);
+    const curStart = period.startMs;
+    const curEnd = period.endMs;
+    const prevStart = period.prevStartMs;
+    const prevEnd = period.prevEndMs;
+    const windowMs = Math.max(DAY_MS, curEnd - curStart);
 
-    const currentPosts = posts.filter((p) => (p.publishedAt ?? 0) >= curStart);
+    const currentPosts = posts.filter((p) => {
+      const ts = p.publishedAt ?? 0;
+      return ts >= curStart && ts < curEnd;
+    });
     const previousPosts = posts.filter((p) => {
       const ts = p.publishedAt ?? 0;
-      return ts >= prevStart && ts < curStart;
+      return ts >= prevStart && ts < prevEnd;
     });
     const olderPosts = posts.filter((p) => {
       const ts = p.publishedAt ?? 0;

@@ -15,6 +15,13 @@ import {
   type BarChartDatum,
 } from "@/components/ui/tanstack-charts-bar-interactive";
 import type { AnalyticsRange } from "@/components/charts/WeeklyPostsChart";
+import {
+  getCalendarPeriod,
+  getMonthDays,
+  getPeriodMonths,
+  getWeekDays,
+  isInPeriod,
+} from "@/lib/analyticsPeriods";
 import type { AnalyticsPostItem } from "@/types";
 import { cn } from "@/lib/utils";
 
@@ -44,21 +51,6 @@ type MetricDef = {
 };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const WEEK_MS = 7 * DAY_MS;
-
-const RANGE_DAYS: Record<AnalyticsRange, number> = {
-  week: 7,
-  month: 30,
-  "6m": 183,
-  year: 365,
-};
-
-const RANGE_DESCRIPTIONS: Record<AnalyticsRange, string> = {
-  week: "Showing platform views and uploads for the last 7 days",
-  month: "Showing platform views and uploads for the last 30 days",
-  "6m": "Showing platform views and uploads for the past 6 months",
-  year: "Showing platform views and uploads for the past 12 months",
-};
 
 const chartConfig = {
   views: {
@@ -123,13 +115,8 @@ function buildLineSeries(
   signups: Array<{ createdAt: number }>,
   range: AnalyticsRange,
 ): Point[] {
-  const now = new Date();
-  now.setHours(0, 0, 0, 0);
-
   if (range === "week") {
-    const points = Array.from({ length: 7 }, (_, i) => {
-      const d = new Date(now);
-      d.setDate(now.getDate() - (6 - i));
+    const points = getWeekDays().map((d) => {
       const label = d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
       return { key: dayKey(d), point: emptyPoint(label, label) };
     });
@@ -148,39 +135,37 @@ function buildLineSeries(
   }
 
   if (range === "month") {
-    const bucketCount = 10;
+    const days = getMonthDays();
     const spanDays = 3;
-    const endMs = now.getTime() + DAY_MS;
-    const startMs = endMs - bucketCount * spanDays * DAY_MS;
-    const points = Array.from({ length: bucketCount }, (_, i) => {
-      const bStart = new Date(startMs + i * spanDays * DAY_MS);
-      const bEnd = new Date(startMs + (i + 1) * spanDays * DAY_MS - 1);
+    const chunks: Array<{ startMs: number; endMs: number; point: Point }> = [];
+    for (let i = 0; i < days.length; i += spanDays) {
+      const bStart = days[i];
+      const bEndDay = days[Math.min(days.length - 1, i + spanDays - 1)];
       const startLabel = bStart.toLocaleDateString("en-US", { month: "short", day: "numeric" });
-      const endLabel = bEnd.toLocaleDateString("en-US", { month: "short", day: "numeric" });
-      return emptyPoint(startLabel, `${startLabel} to ${endLabel}`);
-    });
+      const endLabel = bEndDay.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+      chunks.push({
+        startMs: bStart.getTime(),
+        endMs: bEndDay.getTime() + DAY_MS,
+        point: emptyPoint(
+          startLabel,
+          startLabel === endLabel ? startLabel : `${startLabel} to ${endLabel}`,
+        ),
+      });
+    }
     for (const post of posts) {
-      if (!post.publishedAt || post.publishedAt < startMs || post.publishedAt >= endMs) continue;
-      const idx = Math.min(
-        bucketCount - 1,
-        Math.floor((post.publishedAt - startMs) / (spanDays * DAY_MS)),
-      );
-      addPost(points[idx], post);
+      if (!post.publishedAt) continue;
+      const target = chunks.find((c) => post.publishedAt! >= c.startMs && post.publishedAt! < c.endMs);
+      if (target) addPost(target.point, post);
     }
     for (const signup of signups) {
-      if (!signup.createdAt || signup.createdAt < startMs || signup.createdAt >= endMs) continue;
-      const idx = Math.min(
-        bucketCount - 1,
-        Math.floor((signup.createdAt - startMs) / (spanDays * DAY_MS)),
-      );
-      points[idx].users += 1;
+      if (!signup.createdAt) continue;
+      const target = chunks.find((c) => signup.createdAt >= c.startMs && signup.createdAt < c.endMs);
+      if (target) target.point.users += 1;
     }
-    return finalizePoints(points);
+    return finalizePoints(chunks.map((c) => c.point));
   }
 
-  const monthsCount = range === "6m" ? 6 : 12;
-  const points = Array.from({ length: monthsCount }, (_, i) => {
-    const d = new Date(now.getFullYear(), now.getMonth() - (monthsCount - 1 - i), 1);
+  const points = getPeriodMonths(range).map((d) => {
     const label = d.toLocaleDateString("en-US", { month: "short" });
     const tooltipLabel = d.toLocaleDateString("en-US", { month: "long", year: "numeric" });
     return { key: monthKey(d), point: emptyPoint(label, tooltipLabel) };
@@ -284,20 +269,20 @@ export function AdminLineChart({
   const [selectedMetric, setSelectedMetric] = useState<MetricKey>("views");
 
   const { series, metrics } = useMemo(() => {
-    const windowMs = RANGE_DAYS[range] * DAY_MS;
-    const nowMs = Date.now();
-    const curStart = nowMs - windowMs;
-    const prevStart = curStart - windowMs;
+    const period = getCalendarPeriod(range);
 
-    const currentPosts = posts.filter((p) => (p.publishedAt ?? 0) >= curStart);
-    const previousPosts = posts.filter((p) => {
-      const ts = p.publishedAt ?? 0;
-      return ts >= prevStart && ts < curStart;
-    });
+    const currentPosts = posts.filter((p) =>
+      isInPeriod(p.publishedAt, period.startMs, period.endMs),
+    );
+    const previousPosts = posts.filter((p) =>
+      isInPeriod(p.publishedAt, period.prevStartMs, period.prevEndMs),
+    );
 
-    const currentSignups = signups.filter((s) => s.createdAt >= curStart);
-    const previousSignups = signups.filter(
-      (s) => s.createdAt >= prevStart && s.createdAt < curStart,
+    const currentSignups = signups.filter((s) =>
+      isInPeriod(s.createdAt, period.startMs, period.endMs),
+    );
+    const previousSignups = signups.filter((s) =>
+      isInPeriod(s.createdAt, period.prevStartMs, period.prevEndMs),
     );
 
     const cur = summarize(currentPosts, currentSignups);
@@ -473,16 +458,12 @@ function buildBarSeries(
   posts: AnalyticsPostItem[],
   range: AnalyticsRange,
 ): BarChartDatum[] {
-  const now = new Date();
-  now.setHours(0, 0, 0, 0);
-
   if (range === "week" || range === "month") {
-    const days = range === "week" ? 7 : 30;
-    const buckets = Array.from({ length: days }, (_, i) => {
-      const date = new Date(now);
-      date.setDate(now.getDate() - (days - 1 - i));
-      return { key: dayKey(date), datum: { date, primary: 0, secondary: 0 } };
-    });
+    const days = range === "week" ? getWeekDays() : getMonthDays();
+    const buckets = days.map((date) => ({
+      key: dayKey(date),
+      datum: { date, primary: 0, secondary: 0 },
+    }));
     const map = new Map(buckets.map((b) => [b.key, b.datum]));
 
     for (const post of posts) {
@@ -496,36 +477,10 @@ function buildBarSeries(
     return buckets.map((b) => b.datum);
   }
 
-  if (range === "6m") {
-    const bucketCount = 26;
-    const endMs = now.getTime() + DAY_MS;
-    const startMs = endMs - bucketCount * WEEK_MS;
-    const buckets: BarChartDatum[] = Array.from({ length: bucketCount }, (_, i) => ({
-      date: new Date(startMs + i * WEEK_MS),
-      primary: 0,
-      secondary: 0,
-    }));
-
-    for (const post of posts) {
-      if (!post.publishedAt || post.publishedAt < startMs || post.publishedAt >= endMs) {
-        continue;
-      }
-      const idx = Math.min(
-        bucketCount - 1,
-        Math.floor((post.publishedAt - startMs) / WEEK_MS),
-      );
-      buckets[idx].primary += post.views;
-      buckets[idx].secondary += 1;
-    }
-
-    return buckets;
-  }
-
-  const monthsCount = 12;
-  const buckets = Array.from({ length: monthsCount }, (_, i) => {
-    const date = new Date(now.getFullYear(), now.getMonth() - (monthsCount - 1 - i), 1);
-    return { key: monthKey(date), datum: { date, primary: 0, secondary: 0 } };
-  });
+  const buckets = getPeriodMonths(range).map((date) => ({
+    key: monthKey(date),
+    datum: { date, primary: 0, secondary: 0 },
+  }));
   const map = new Map(buckets.map((b) => [b.key, b.datum]));
 
   for (const post of posts) {
@@ -547,21 +502,23 @@ export function AdminBarChart({
   range: AnalyticsRange;
 }) {
   const data = useMemo(() => buildBarSeries(posts, range), [posts, range]);
+  const period = useMemo(() => getCalendarPeriod(range), [range]);
 
   const verdictCounts = useMemo(() => {
-    const cutoff = Date.now() - RANGE_DAYS[range] * DAY_MS;
-    const filtered = posts.filter((p) => (p.publishedAt ?? 0) >= cutoff);
+    const filtered = posts.filter((p) =>
+      isInPeriod(p.publishedAt, period.startMs, period.endMs),
+    );
     return {
       hits: filtered.filter((p) => p.verdict === "hit").length,
       mids: filtered.filter((p) => p.verdict === "mid").length,
       flops: filtered.filter((p) => p.verdict === "flop").length,
     };
-  }, [posts, range]);
+  }, [posts, period.startMs, period.endMs]);
 
   return (
     <BarChartInteractive
       title="Platform Shorts Activity"
-      description={RANGE_DESCRIPTIONS[range]}
+      description={period.description}
       data={data}
       primaryTab={{
         label: "Views",

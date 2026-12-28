@@ -548,6 +548,16 @@ export type AdminAiData = {
 export type AdminStorageData = {
   uploadBytes: number;
   dataBytes: number;
+  databaseBytes?: number;
+  totalBytes?: number;
+  databaseDialect?: string;
+  ephemeralDisk?: boolean;
+  dbCounts?: {
+    videos: number;
+    clips: number;
+    projects: number;
+    posts: number;
+  };
   sourceBytes: number;
   sourceCount: number;
   proxyBytes: number;

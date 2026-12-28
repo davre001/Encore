@@ -1,3 +1,5 @@
+import type { AnalyticsRange } from "@/components/charts/WeeklyPostsChart";
+import { getCalendarPeriod } from "@/lib/analyticsPeriods";
 import type { AnalyticsPostItem } from "@/types";
 
 export type DeltaDirection = "up" | "down" | "flat";
@@ -8,6 +10,31 @@ export type DeltaResult = {
 };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+function resolveBounds(
+  rangeOrDays: AnalyticsRange | number,
+  nowMs: number,
+): { curStart: number; curEnd: number; prevStart: number; prevEnd: number; windowMs: number } {
+  if (typeof rangeOrDays === "string") {
+    const p = getCalendarPeriod(rangeOrDays, nowMs);
+    return {
+      curStart: p.startMs,
+      curEnd: p.endMs,
+      prevStart: p.prevStartMs,
+      prevEnd: p.prevEndMs,
+      windowMs: Math.max(DAY_MS, p.endMs - p.startMs),
+    };
+  }
+  const windowMs = rangeOrDays * DAY_MS;
+  const curStart = nowMs - windowMs;
+  return {
+    curStart,
+    curEnd: nowMs + 1,
+    prevStart: curStart - windowMs,
+    prevEnd: curStart,
+    windowMs,
+  };
+}
 
 function medianOf(values: number[]): number {
   if (values.length === 0) return 0;
@@ -50,15 +77,13 @@ export function formatDeltaPct(delta: DeltaResult): string {
 
 export function computeCountDelta(
   items: Array<{ ts: number; value: number }>,
-  windowDays: number,
+  rangeOrDays: AnalyticsRange | number,
   nowMs: number,
 ): DeltaResult {
-  const windowMs = windowDays * DAY_MS;
-  const curStart = nowMs - windowMs;
-  const prevStart = curStart - windowMs;
+  const { curStart, curEnd, prevStart, prevEnd, windowMs } = resolveBounds(rangeOrDays, nowMs);
 
-  const currentItems = items.filter((item) => item.ts >= curStart);
-  const previousItems = items.filter((item) => item.ts >= prevStart && item.ts < curStart);
+  const currentItems = items.filter((item) => item.ts >= curStart && item.ts < curEnd);
+  const previousItems = items.filter((item) => item.ts >= prevStart && item.ts < prevEnd);
   const olderItems = items.filter((item) => item.ts > 0 && item.ts < curStart);
 
   const curSum = currentItems.reduce((sum, item) => sum + item.value, 0);
@@ -100,17 +125,18 @@ export function computeCountDelta(
 
 export function computeHitRateDelta(
   posts: AnalyticsPostItem[],
-  windowDays: number,
+  rangeOrDays: AnalyticsRange | number,
   nowMs: number,
 ): DeltaResult {
-  const windowMs = windowDays * DAY_MS;
-  const curStart = nowMs - windowMs;
-  const prevStart = curStart - windowMs;
+  const { curStart, curEnd, prevStart, prevEnd } = resolveBounds(rangeOrDays, nowMs);
 
-  const currentPosts = posts.filter((p) => (p.publishedAt ?? 0) >= curStart);
+  const currentPosts = posts.filter((p) => {
+    const ts = p.publishedAt ?? 0;
+    return ts >= curStart && ts < curEnd;
+  });
   const previousPosts = posts.filter((p) => {
     const ts = p.publishedAt ?? 0;
-    return ts >= prevStart && ts < curStart;
+    return ts >= prevStart && ts < prevEnd;
   });
   const olderPosts = posts.filter((p) => {
     const ts = p.publishedAt ?? 0;
@@ -153,17 +179,18 @@ export function computeHitRateDelta(
 
 export function computeMedianDelta(
   posts: AnalyticsPostItem[],
-  windowDays: number,
+  rangeOrDays: AnalyticsRange | number,
   nowMs: number,
 ): DeltaResult {
-  const windowMs = windowDays * DAY_MS;
-  const curStart = nowMs - windowMs;
-  const prevStart = curStart - windowMs;
+  const { curStart, curEnd, prevStart, prevEnd } = resolveBounds(rangeOrDays, nowMs);
 
-  const currentPosts = posts.filter((p) => (p.publishedAt ?? 0) >= curStart);
+  const currentPosts = posts.filter((p) => {
+    const ts = p.publishedAt ?? 0;
+    return ts >= curStart && ts < curEnd;
+  });
   const previousPosts = posts.filter((p) => {
     const ts = p.publishedAt ?? 0;
-    return ts >= prevStart && ts < curStart;
+    return ts >= prevStart && ts < prevEnd;
   });
   const olderPosts = posts.filter((p) => {
     const ts = p.publishedAt ?? 0;

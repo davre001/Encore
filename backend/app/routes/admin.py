@@ -13,9 +13,10 @@ import time
 from typing import Literal, Optional
 from urllib.parse import urlparse
 
+from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel
-from sqlalchemy import func
+from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
 from .. import storage
@@ -189,6 +190,30 @@ def _dir_size_bytes(path: str) -> int:
             except OSError:
                 continue
     return total
+
+
+def _database_size_bytes(db: Session) -> int:
+    try:
+        bind = db.get_bind()
+        dialect = bind.dialect.name
+        if dialect == "postgresql":
+            try:
+                size = db.execute(text("SELECT pg_database_size(current_database())")).scalar()
+                if size is not None:
+                    return int(size)
+            except Exception:
+                db.rollback()
+                size = db.execute(
+                    text("SELECT COALESCE(SUM(pg_total_relation_size(relid)), 0) FROM pg_catalog.pg_statio_user_tables")
+                ).scalar()
+                return int(size or 0)
+        elif dialect == "sqlite":
+            db_file = bind.url.database
+            if db_file and db_file != ":memory:" and os.path.isfile(db_file):
+                return int(os.path.getsize(db_file))
+    except Exception:
+        pass
+    return 0
 
 
 def _issue_stepup_response(
@@ -892,8 +917,10 @@ def admin_overview(
     _ctx: dict = Depends(require_admin_verified),
     db: Session = Depends(get_db),
 ) -> dict:
-    now_ms = int(time.time() * 1000)
-    week_ago_ms = now_ms - 7 * 24 * 60 * 60 * 1000
+    now_dt = datetime.now(timezone.utc)
+    days_since_sunday = (now_dt.weekday() + 1) % 7
+    week_start_dt = now_dt.replace(hour=0, minute=0, second=0, microsecond=0)
+    week_start_ms = int(week_start_dt.timestamp() * 1000) - (days_since_sunday * 24 * 60 * 60 * 1000)
 
     users = db.query(User).all()
     total_users = len(users)
@@ -903,7 +930,7 @@ def admin_overview(
     recent_session_users = {
         row[0]
         for row in db.query(UserSession.user_id)
-        .filter(UserSession.last_active_at >= week_ago_ms)
+        .filter(UserSession.last_active_at >= week_start_ms)
         .distinct()
         .all()
     }
@@ -962,7 +989,7 @@ def admin_overview(
             "mids": mids,
             "flops": flops,
             "hitRate": hit_rate,
-            "storageBytes": _dir_size_bytes(UPLOAD_DIR) + _dir_size_bytes(DATA_DIR),
+            "storageBytes": _dir_size_bytes(UPLOAD_DIR) + _dir_size_bytes(DATA_DIR) + _database_size_bytes(db),
         },
         "posts": posts_payload,
         "signups": signups_payload,
@@ -1416,32 +1443,42 @@ def _scan_storage(db: Session) -> dict:
     orphan_paths: list[str] = []
 
     if os.path.isdir(UPLOAD_DIR):
-        for fname in os.listdir(UPLOAD_DIR):
-            fpath = os.path.join(UPLOAD_DIR, fname)
-            if not os.path.isfile(fpath):
-                continue
-            try:
-                size = os.path.getsize(fpath)
-            except OSError:
-                continue
-            if fname.startswith("analysis_"):
-                proxy_bytes += size
-                proxy_count += 1
-                proxy_paths.append(fpath)
-            elif fname.startswith("clip_"):
-                clip_bytes += size
-                clip_count += 1
-                if fname not in referenced_basenames:
-                    orphan_bytes += size
-                    orphan_count += 1
-                    orphan_paths.append(fpath)
-            else:
-                source_bytes += size
-                source_count += 1
-                if fname not in referenced_basenames:
-                    orphan_bytes += size
-                    orphan_count += 1
-                    orphan_paths.append(fpath)
+        for root, _dirs, files in os.walk(UPLOAD_DIR):
+            for fname in files:
+                fpath = os.path.join(root, fname)
+                if not os.path.isfile(fpath):
+                    continue
+                try:
+                    size = os.path.getsize(fpath)
+                except OSError:
+                    continue
+                if fname.startswith("analysis_"):
+                    proxy_bytes += size
+                    proxy_count += 1
+                    proxy_paths.append(fpath)
+                elif fname.startswith("clip_"):
+                    clip_bytes += size
+                    clip_count += 1
+                    if fname not in referenced_basenames:
+                        orphan_bytes += size
+                        orphan_count += 1
+                        orphan_paths.append(fpath)
+                else:
+                    source_bytes += size
+                    source_count += 1
+                    if fname not in referenced_basenames:
+                        orphan_bytes += size
+                        orphan_count += 1
+                        orphan_paths.append(fpath)
+
+    database_bytes = _database_size_bytes(db)
+    data_bytes = _dir_size_bytes(DATA_DIR)
+    upload_bytes = source_bytes + proxy_bytes + clip_bytes
+    db_video_count = db.query(func.count(VideoRecord.id)).scalar() or 0
+    db_clip_count = db.query(func.count(ClipRecord.id)).scalar() or 0
+    db_project_count = db.query(func.count(Project.id)).scalar() or 0
+    db_post_count = db.query(func.count(PostAnalytics.id)).scalar() or 0
+    ephemeral_disk = bool(os.getenv("RENDER"))
 
     now_ms = int(time.time() * 1000)
     expired_accounts = (
@@ -1456,8 +1493,18 @@ def _scan_storage(db: Session) -> dict:
     )
 
     return {
-        "uploadBytes": source_bytes + proxy_bytes + clip_bytes,
-        "dataBytes": _dir_size_bytes(DATA_DIR),
+        "uploadBytes": upload_bytes,
+        "dataBytes": data_bytes,
+        "databaseBytes": database_bytes,
+        "totalBytes": upload_bytes + data_bytes + database_bytes,
+        "databaseDialect": db.get_bind().dialect.name,
+        "ephemeralDisk": ephemeral_disk,
+        "dbCounts": {
+            "videos": int(db_video_count),
+            "clips": int(db_clip_count),
+            "projects": int(db_project_count),
+            "posts": int(db_post_count),
+        },
         "sourceBytes": source_bytes,
         "sourceCount": source_count,
         "proxyBytes": proxy_bytes,

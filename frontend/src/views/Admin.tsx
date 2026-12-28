@@ -77,10 +77,10 @@ const ROLE_OPTIONS: { id: AdminRole; label: string; desc: string }[] = [
 ];
 
 const RANGES: { id: AnalyticsRange; label: string }[] = [
-  { id: "week", label: "Weeks" },
-  { id: "month", label: "Months" },
-  { id: "6m", label: "Past 6 months" },
-  { id: "year", label: "Past year" },
+  { id: "week", label: "Weekly" },
+  { id: "month", label: "Monthly" },
+  { id: "6m", label: "6 months" },
+  { id: "year", label: "Yearly" },
 ];
 
 type ConfirmState = {
@@ -699,7 +699,7 @@ export default function AdminView() {
               <div className="admin__kpi-label">Total Creators</div>
               <div className="admin__kpi-value">{overview.totals.totalUsers.toLocaleString()}</div>
               <div className="admin__kpi-sub">
-                {overview.totals.activeUsers7d} active in 7d
+                {overview.totals.activeUsers7d} active this week
               </div>
             </div>
             <div className="admin__kpi">
@@ -1474,6 +1474,14 @@ export default function AdminView() {
         <section className="admin__section">
           <div className="admin__kpi-grid">
             <div className="admin__kpi">
+              <div className="admin__kpi-label">Database Storage</div>
+              <div className="admin__kpi-value">{formatBytes(storageData.databaseBytes ?? 0)}</div>
+              <div className="admin__kpi-sub">
+                {storageData.dbCounts?.projects ?? 0} projects, {storageData.dbCounts?.videos ?? 0} videos
+                {storageData.databaseDialect ? ` (${storageData.databaseDialect})` : ""}
+              </div>
+            </div>
+            <div className="admin__kpi">
               <div className="admin__kpi-label">Source Uploads</div>
               <div className="admin__kpi-value">{formatBytes(storageData.sourceBytes)}</div>
               <div className="admin__kpi-sub">{storageData.sourceCount} files</div>
@@ -1497,6 +1505,14 @@ export default function AdminView() {
             </div>
           </div>
 
+          {storageData.ephemeralDisk && storageData.uploadBytes === 0 ? (
+            <div className="admin__notice">
+              Render container disk is ephemeral, so local upload and proxy folders reset to 0 B on
+              each deploy or restart. Persistent creator data, sessions, projects, and YouTube
+              connections are safely stored in PostgreSQL ({formatBytes(storageData.databaseBytes ?? 0)}).
+            </div>
+          ) : null}
+
           <div className="admin__card">
             <div className="admin__card-head">
               <div>
@@ -1504,7 +1520,10 @@ export default function AdminView() {
                   <HardDrive className="size-4" style={{ display: "inline", marginRight: "0.4rem" }} />
                   Storage overview & cleanup
                 </h2>
-                <p>Data directory size: {formatBytes(storageData.dataBytes)}</p>
+                <p>
+                  Database size: {formatBytes(storageData.databaseBytes ?? 0)} | Local disk data:{" "}
+                  {formatBytes(storageData.dataBytes)}
+                </p>
               </div>
             </div>
             {perms.canCleanupProxies || perms.canCleanupDestructive ? (

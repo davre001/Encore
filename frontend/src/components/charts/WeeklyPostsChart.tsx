@@ -3,6 +3,11 @@
 import { motion } from "motion/react";
 import { DUR, EASE, VIEWPORT } from "@/lib/motion";
 import { useReducedMotionSafe } from "@/components/motion/useReducedMotionSafe";
+import {
+  getMonthDays,
+  getPeriodMonths,
+  getWeekDays,
+} from "@/lib/analyticsPeriods";
 import type { AnalyticsPostItem } from "@/types";
 
 export type AnalyticsRange = "week" | "month" | "6m" | "year";
@@ -26,10 +31,10 @@ const H = 250;
 const PAD = { top: 44, right: 16, bottom: 30, left: 44 };
 
 const RANGE_PILL: Record<AnalyticsRange, string> = {
-  week: "Last 7 days",
-  month: "Last 30 days",
-  "6m": "Past 6 months",
-  year: "Past year",
+  week: "This week (Sun to Sat)",
+  month: "This month",
+  "6m": "This half-year",
+  year: "This year",
 };
 
 function niceMax(value: number) {
@@ -53,21 +58,16 @@ function monthKey(date: Date) {
 }
 
 function buildBuckets(posts: AnalyticsPostItem[], range: AnalyticsRange): Bucket[] {
-  const now = new Date();
-  now.setHours(0, 0, 0, 0);
+  const DAY_MS = 24 * 60 * 60 * 1000;
 
   if (range === "week") {
-    const buckets: Bucket[] = Array.from({ length: 7 }, (_, i) => {
-      const d = new Date(now);
-      d.setDate(now.getDate() - (6 - i));
-      return {
-        key: dayKey(d),
-        label: d.toLocaleDateString("en-US", { weekday: "short" }),
-        tooltipLabel: d.toLocaleDateString("en-US", { month: "short", day: "numeric" }),
-        views: 0,
-        count: 0,
-      };
-    });
+    const buckets: Bucket[] = getWeekDays().map((d) => ({
+      key: dayKey(d),
+      label: d.toLocaleDateString("en-US", { weekday: "short" }),
+      tooltipLabel: d.toLocaleDateString("en-US", { month: "short", day: "numeric" }),
+      views: 0,
+      count: 0,
+    }));
     const byKey = new Map(buckets.map((b) => [b.key, b]));
     for (const post of posts) {
       if (!post.publishedAt) continue;
@@ -80,48 +80,43 @@ function buildBuckets(posts: AnalyticsPostItem[], range: AnalyticsRange): Bucket
   }
 
   if (range === "month") {
-    // 5 rolling 6-day buckets covering the last 30 days
-    const bucketCount = 5;
-    const spanDays = 6;
-    const endMs = now.getTime() + 24 * 60 * 60 * 1000;
-    const startMs = endMs - bucketCount * spanDays * 24 * 60 * 60 * 1000;
-    const buckets: Bucket[] = Array.from({ length: bucketCount }, (_, i) => {
-      const bStart = new Date(startMs + i * spanDays * 24 * 60 * 60 * 1000);
-      const bEnd = new Date(startMs + (i + 1) * spanDays * 24 * 60 * 60 * 1000 - 1);
+    const days = getMonthDays();
+    const spanDays = Math.ceil(days.length / 5);
+    const chunks: Array<{ startMs: number; endMs: number; bucket: Bucket }> = [];
+    for (let i = 0; i < days.length; i += spanDays) {
+      const bStart = days[i];
+      const bEndDay = days[Math.min(days.length - 1, i + spanDays - 1)];
       const startLabel = bStart.toLocaleDateString("en-US", { month: "short", day: "numeric" });
-      const endLabel = bEnd.toLocaleDateString("en-US", { month: "short", day: "numeric" });
-      return {
-        key: `m-${i}`,
-        label: startLabel,
-        tooltipLabel: `${startLabel} – ${endLabel}`,
-        views: 0,
-        count: 0,
-      };
-    });
+      const endLabel = bEndDay.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+      chunks.push({
+        startMs: bStart.getTime(),
+        endMs: bEndDay.getTime() + DAY_MS,
+        bucket: {
+          key: `m-${i}`,
+          label: startLabel,
+          tooltipLabel: startLabel === endLabel ? startLabel : `${startLabel} to ${endLabel}`,
+          views: 0,
+          count: 0,
+        },
+      });
+    }
     for (const post of posts) {
       if (!post.publishedAt) continue;
-      if (post.publishedAt < startMs || post.publishedAt >= endMs) continue;
-      const idx = Math.min(
-        bucketCount - 1,
-        Math.floor((post.publishedAt - startMs) / (spanDays * 24 * 60 * 60 * 1000)),
-      );
-      buckets[idx].views += post.views;
-      buckets[idx].count += 1;
+      const target = chunks.find((c) => post.publishedAt! >= c.startMs && post.publishedAt! < c.endMs);
+      if (!target) continue;
+      target.bucket.views += post.views;
+      target.bucket.count += 1;
     }
-    return buckets;
+    return chunks.map((c) => c.bucket);
   }
 
-  const monthsCount = range === "6m" ? 6 : 12;
-  const buckets: Bucket[] = Array.from({ length: monthsCount }, (_, i) => {
-    const d = new Date(now.getFullYear(), now.getMonth() - (monthsCount - 1 - i), 1);
-    return {
-      key: monthKey(d),
-      label: d.toLocaleDateString("en-US", { month: "short" }),
-      tooltipLabel: d.toLocaleDateString("en-US", { month: "long", year: "numeric" }),
-      views: 0,
-      count: 0,
-    };
-  });
+  const buckets: Bucket[] = getPeriodMonths(range).map((d) => ({
+    key: monthKey(d),
+    label: d.toLocaleDateString("en-US", { month: "short" }),
+    tooltipLabel: d.toLocaleDateString("en-US", { month: "long", year: "numeric" }),
+    views: 0,
+    count: 0,
+  }));
   const byKey = new Map(buckets.map((b) => [b.key, b]));
   for (const post of posts) {
     if (!post.publishedAt) continue;

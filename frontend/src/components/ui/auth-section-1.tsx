@@ -62,6 +62,8 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
     if (ghError) {
       if (ghError === "cancelled" || ghError === "access_denied") {
         setError(USER_CANCELED_MESSAGE);
+      } else if (ghError === "suspended") {
+        setError("This account has been suspended.");
       } else if (ghError === "expired") {
         setError(formatHttpStatusError(401));
       } else if (ghError === "token_failed" || ghError === "oauth_error") {
@@ -73,16 +75,22 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
       } else {
         setError(formatHttpStatusError(500));
       }
+      const cleanUrl = new URL(window.location.href);
+      cleanUrl.searchParams.delete("github_error");
+      window.history.replaceState({}, "", cleanUrl.toString());
     }
 
     const ghCode = params.get("github_code");
     if (ghCode) {
+      const nextRaw = params.get("next");
+      const safeNext = nextRaw && nextRaw.startsWith("/") && !nextRaw.startsWith("//") ? nextRaw : null;
+      const cleanUrl = new URL(window.location.href);
+      cleanUrl.searchParams.delete("github_code");
+      window.history.replaceState({}, "", cleanUrl.toString());
       setLoading(true);
       exchangeGitHubCode(ghCode)
         .then((session) => {
           signIn(session, true);
-          const nextRaw = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("next") : null;
-          const safeNext = nextRaw && nextRaw.startsWith("/") && !nextRaw.startsWith("//") ? nextRaw : null;
           router.replace(safeNext || (session.user.onboarded ? "/home" : "/onboarding"));
         })
         .catch((err: unknown) => {
@@ -120,7 +128,15 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
     setError(null);
     setLoading(true);
     try {
-      const { authUrl } = await startGitHubAuth(mode);
+      const nextRaw =
+        typeof window !== "undefined"
+          ? new URLSearchParams(window.location.search).get("next")
+          : null;
+      const safeNext =
+        nextRaw && nextRaw.startsWith("/") && !nextRaw.startsWith("//")
+          ? nextRaw
+          : null;
+      const { authUrl } = await startGitHubAuth(mode, safeNext);
       window.location.href = authUrl;
     } catch (err: unknown) {
       setError(formatAuthError(err));

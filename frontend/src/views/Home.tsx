@@ -23,6 +23,7 @@ import {
   formatDeltaPct,
   type DeltaResult,
 } from "@/lib/analyticsDeltas";
+import { getCalendarPeriod, isInPeriod } from "@/lib/analyticsPeriods";
 import InteractiveWalkthrough, { walkthroughStorageKey } from "@/components/InteractiveWalkthrough";
 import SeasonalSnowfall from "@/components/SeasonalSnowfall";
 import AnalyticsBarChart from "@/components/charts/AnalyticsBarChart";
@@ -197,8 +198,10 @@ export default function Home() {
     : null;
 
   const weeklyStats = useMemo(() => {
-    const weekCutoff = nowMs - 7 * 24 * 60 * 60 * 1000;
-    const weeklyPosts = posts.filter((p) => (p.publishedAt ?? 0) >= weekCutoff);
+    const week = getCalendarPeriod("week", nowMs);
+    const weeklyPosts = posts.filter((p) =>
+      isInPeriod(p.publishedAt, week.startMs, week.endMs),
+    );
     const hits = weeklyPosts.filter((p) => p.verdict === "hit").length;
     const views = weeklyPosts.reduce((sum, p) => sum + p.views, 0);
     let median = summary.median;
@@ -217,24 +220,24 @@ export default function Home() {
     () =>
       computeCountDelta(
         posts.map((p) => ({ ts: p.publishedAt ?? 0, value: p.views })),
-        7,
+        "week",
         nowMs,
       ),
     [posts, nowMs],
   );
   const hitRateDelta = useMemo(
-    () => computeHitRateDelta(posts, 7, nowMs),
+    () => computeHitRateDelta(posts, "week", nowMs),
     [posts, nowMs],
   );
   const medianDelta = useMemo(
-    () => computeMedianDelta(posts, 7, nowMs),
+    () => computeMedianDelta(posts, "week", nowMs),
     [posts, nowMs],
   );
   const tapesDelta = useMemo(
     () =>
       computeCountDelta(
         projects.map((p) => ({ ts: p.updatedAt ?? 0, value: 1 })),
-        7,
+        "week",
         nowMs,
       ),
     [projects, nowMs],

@@ -8,15 +8,14 @@ import ViewsVsMedianChart from "@/components/charts/ViewsVsMedianChart";
 import Reveal from "@/components/motion/Reveal";
 import { useAuth } from "@/context/AuthContext";
 import { loadAnalytics, readCachedAnalytics } from "@/lib/analyticsCache";
+import { getCalendarPeriod, isInPeriod } from "@/lib/analyticsPeriods";
 import type { AnalyticsData } from "@/types";
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-const RANGES: { id: AnalyticsRange; label: string; days: number; title: string }[] = [
-  { id: "week", label: "Weeks", days: 7, title: "Posted this week" },
-  { id: "month", label: "Months", days: 30, title: "Posted this month" },
-  { id: "6m", label: "Past 6 months", days: 183, title: "Posted in past 6 months" },
-  { id: "year", label: "Past year", days: 365, title: "Posted in past year" },
+const RANGES: { id: AnalyticsRange; label: string }[] = [
+  { id: "week", label: "Weekly" },
+  { id: "month", label: "Monthly" },
+  { id: "6m", label: "6 months" },
+  { id: "year", label: "Yearly" },
 ];
 
 function computeMedian(values: number[]): number {
@@ -45,24 +44,32 @@ const EMPTY_ANALYTICS: AnalyticsData = {
 export default function Analytics() {
   const { user } = useAuth();
   const [range, setRange] = useState<AnalyticsRange>("week");
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [data, setData] = useState<AnalyticsData>(
     () => readCachedAnalytics(user?.id) ?? EMPTY_ANALYTICS,
   );
 
   useEffect(() => {
+    const tick = window.setInterval(() => setNowMs(Date.now()), 60_000);
+    return () => window.clearInterval(tick);
+  }, []);
+
+  useEffect(() => {
     const cancelAnalytics = loadAnalytics(user?.id, setData, {
-      pollIntervalMs: 30_000,
+      pollIntervalMs: 60_000,
     });
     return cancelAnalytics;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.id]);
 
   const activeRange = RANGES.find((r) => r.id === range) ?? RANGES[0];
+  const period = useMemo(() => getCalendarPeriod(range, nowMs), [range, nowMs]);
 
   const filteredPosts = useMemo(() => {
-    const cutoff = Date.now() - activeRange.days * DAY_MS;
-    return data.posts.filter((post) => (post.publishedAt ?? 0) >= cutoff);
-  }, [data.posts, activeRange.days]);
+    return data.posts.filter((post) =>
+      isInPeriod(post.publishedAt, period.startMs, period.endMs),
+    );
+  }, [data.posts, period.startMs, period.endMs]);
 
   const summary = useMemo(() => {
     const totalViews = filteredPosts.reduce((sum, post) => sum + post.views, 0);
@@ -89,8 +96,7 @@ export default function Analytics() {
         <div>
           <h1>YouTube analytics</h1>
           <p>
-            Live YouTube Shorts performance across your uploaded videos, compared
-            against your median.
+            Live YouTube Shorts performance for {period.label} ({period.resetHint.toLowerCase()}).
           </p>
         </div>
         <div

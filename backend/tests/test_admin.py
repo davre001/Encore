@@ -293,6 +293,32 @@ class AdminDashboardTests(unittest.TestCase):
         self.assertEqual(sus.status_code, 200)
         self.assertEqual(self.client.get("/api/auth/session", headers=self.viewer_headers).status_code, 403)
 
+    def test_storage_and_overview_include_database_bytes_on_empty_disk(self):
+        main_verified = self._step_up(self.main_headers, "usr_main")
+        empty_uploads = os.path.join(self.tmpdir.name, "empty_uploads")
+        empty_data = os.path.join(self.tmpdir.name, "empty_data")
+        os.makedirs(empty_uploads, exist_ok=True)
+        os.makedirs(empty_data, exist_ok=True)
+
+        with (
+            patch.object(admin, "UPLOAD_DIR", empty_uploads),
+            patch.object(admin, "DATA_DIR", empty_data),
+            patch.dict(os.environ, {"RENDER": "true"}, clear=False),
+        ):
+            st_res = self.client.get("/api/admin/storage", headers=main_verified)
+            self.assertEqual(st_res.status_code, 200)
+            st = st_res.json()
+            self.assertGreater(st["databaseBytes"], 0)
+            self.assertGreaterEqual(st["totalBytes"], st["databaseBytes"])
+            self.assertEqual(st["databaseDialect"], "sqlite")
+            self.assertTrue(st["ephemeralDisk"])
+            self.assertIn("projects", st["dbCounts"])
+            self.assertIn("videos", st["dbCounts"])
+
+            ov_res = self.client.get("/api/admin/overview", headers=main_verified)
+            self.assertEqual(ov_res.status_code, 200)
+            self.assertGreater(ov_res.json()["totals"]["storageBytes"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

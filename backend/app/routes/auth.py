@@ -1059,8 +1059,30 @@ def github_oauth_status() -> dict:
     return {"configured": bool(GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET)}
 
 
+def _safe_next_path(raw: str | None) -> str:
+    val = (raw or "").strip()
+    if val and val.startswith("/") and not val.startswith("//"):
+        return val
+    return ""
+
+
+def _resolve_github_redirect_uri(return_origin: str) -> str:
+    configured = (GITHUB_REDIRECT_URI or "").strip()
+    is_local = configured.startswith("http://127.0.0.1") or configured.startswith("http://localhost")
+    if configured and not is_local:
+        return configured
+    if return_origin.startswith("https://"):
+        return f"{return_origin.rstrip('/')}/api/auth/github/callback"
+    return configured
+
+
 @router.get("/github/start")
-def github_oauth_start(mode: str = "signin", db: Session = Depends(get_db)) -> dict:
+def github_oauth_start(
+    request: Request,
+    mode: str = "signin",
+    next: str | None = None,
+    db: Session = Depends(get_db),
+) -> dict:
     if not (GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -1068,12 +1090,26 @@ def github_oauth_start(mode: str = "signin", db: Session = Depends(get_db)) -> d
         )
     state = secrets.token_urlsafe(24)
     return_path = "/signup" if mode == "signup" else "/signin"
-    ephemeral_store.put("github_state", state, {"returnPath": return_path}, 300, db=db)
+    return_origin = _frontend_origin_for_request(request)
+    redirect_uri = _resolve_github_redirect_uri(return_origin)
+    safe_next = _safe_next_path(next)
+    ephemeral_store.put(
+        "github_state",
+        state,
+        {
+            "returnPath": return_path,
+            "returnOrigin": return_origin,
+            "redirectUri": redirect_uri,
+            "next": safe_next,
+        },
+        300,
+        db=db,
+    )
 
     params = urlencode(
         {
             "client_id": GITHUB_CLIENT_ID,
-            "redirect_uri": GITHUB_REDIRECT_URI,
+            "redirect_uri": redirect_uri,
             "scope": "read:user user:email",
             "state": state,
         }
@@ -1091,7 +1127,18 @@ def github_oauth_callback(
 ) -> RedirectResponse:
     shared_state = ephemeral_store.pop("github_state", state, db=db) if state else None
     return_path = str(shared_state.get("returnPath") or "/signin") if shared_state else "/signin"
-    frontend_auth = f"{FRONTEND_ORIGIN.rstrip('/')}{return_path}"
+    return_origin = (
+        str(shared_state.get("returnOrigin") or "").strip().rstrip("/")
+        if shared_state
+        else ""
+    ) or FRONTEND_ORIGIN.rstrip("/")
+    redirect_uri = (
+        str(shared_state.get("redirectUri") or "").strip()
+        if shared_state
+        else ""
+    ) or GITHUB_REDIRECT_URI
+    safe_next = _safe_next_path(shared_state.get("next") if shared_state else None)
+    frontend_auth = f"{return_origin}{return_path}"
     if error == "access_denied":
         return RedirectResponse(f"{frontend_auth}?github_error=cancelled")
     if error:
@@ -1110,7 +1157,7 @@ def github_oauth_callback(
                     "client_id": GITHUB_CLIENT_ID,
                     "client_secret": GITHUB_CLIENT_SECRET,
                     "code": code,
-                    "redirect_uri": GITHUB_REDIRECT_URI,
+                    "redirect_uri": redirect_uri,
                 },
             )
             token_data = token_resp.json()
@@ -1173,6 +1220,9 @@ def github_oauth_callback(
         db.commit()
         db.refresh(user)
 
+    if bool(getattr(user, "suspended", False)):
+        return RedirectResponse(f"{frontend_auth}?github_error=suspended")
+
     auth_res = _auth_response(user, request)
     handoff = secrets.token_urlsafe(24)
     ephemeral_store.put(
@@ -1182,7 +1232,10 @@ def github_oauth_callback(
         180,
         db=db,
     )
-    return RedirectResponse(f"{frontend_auth}?github_code={handoff}")
+    redirect_params: dict[str, str] = {"github_code": handoff}
+    if safe_next:
+        redirect_params["next"] = safe_next
+    return RedirectResponse(f"{frontend_auth}?{urlencode(redirect_params)}")
 
 
 class _GitHubExchangeBody(BaseModel):

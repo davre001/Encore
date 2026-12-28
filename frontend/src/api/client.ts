@@ -436,8 +436,15 @@ async function fetchWith429Retry(
   return doFetch();
 }
 
-export async function startGitHubAuth(mode: "signin" | "signup" = "signin"): Promise<{ authUrl: string }> {
-  const res = await fetchWith429Retry(`${API}/auth/github/start?mode=${encodeURIComponent(mode)}`, {
+export async function startGitHubAuth(
+  mode: "signin" | "signup" = "signin",
+  nextPath?: string | null,
+): Promise<{ authUrl: string }> {
+  const params = new URLSearchParams({ mode });
+  if (nextPath && nextPath.startsWith("/") && !nextPath.startsWith("//")) {
+    params.set("next", nextPath);
+  }
+  const res = await fetchWith429Retry(`${API}/auth/github/start?${params.toString()}`, {
     credentials: "include",
   });
   return handleResponse<{ authUrl: string }>(res);
