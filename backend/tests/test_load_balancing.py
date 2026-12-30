@@ -220,7 +220,7 @@ class LoadBalancingReadinessTests(unittest.IsolatedAsyncioTestCase):
             patch.object(auth_routes, "GITHUB_CLIENT_ID", "gh_prod_id"),
             patch.object(auth_routes, "GITHUB_CLIENT_SECRET", "gh_prod_secret"),
             patch.object(auth_routes, "GITHUB_REDIRECT_URI", "http://127.0.0.1:5000/api/auth/github/callback"),
-            patch.object(auth_routes, "CORS_ORIGINS", ["https://encore-dun-eight.vercel.app"]),
+            patch.object(auth_routes, "CORS_ORIGINS", ["https://useencore.vercel.app"]),
         ):
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=self.app),
@@ -230,14 +230,14 @@ class LoadBalancingReadinessTests(unittest.IsolatedAsyncioTestCase):
                 start_res = await client.get(
                     "/api/auth/github/start",
                     params={"mode": "signin", "next": "/admin/invite?token=abc"},
-                    headers={"Origin": "https://encore-dun-eight.vercel.app"},
+                    headers={"Origin": "https://useencore.vercel.app"},
                 )
                 self.assertEqual(start_res.status_code, 200)
                 auth_url = start_res.json()["authUrl"]
                 qs = parse_qs(urlparse(auth_url).query)
                 self.assertEqual(
                     qs["redirect_uri"][0],
-                    "https://encore-dun-eight.vercel.app/api/auth/github/callback",
+                    "https://useencore.vercel.app/api/auth/github/callback",
                 )
                 state = qs["state"][0]
 
@@ -263,7 +263,7 @@ class LoadBalancingReadinessTests(unittest.IsolatedAsyncioTestCase):
                     )
                 self.assertEqual(cb_res.status_code, 307)
                 location = cb_res.headers["location"]
-                self.assertTrue(location.startswith("https://encore-dun-eight.vercel.app/signin?"))
+                self.assertTrue(location.startswith("https://useencore.vercel.app/signin?"))
                 loc_qs = parse_qs(urlparse(location).query)
                 self.assertEqual(loc_qs["next"][0], "/admin/invite?token=abc")
                 handoff_code = loc_qs["github_code"][0]
@@ -282,7 +282,7 @@ class LoadBalancingReadinessTests(unittest.IsolatedAsyncioTestCase):
                 start2 = await client.get(
                     "/api/auth/github/start",
                     params={"mode": "signin"},
-                    headers={"Origin": "https://encore-dun-eight.vercel.app"},
+                    headers={"Origin": "https://useencore.vercel.app"},
                 )
                 state2 = parse_qs(urlparse(start2.json()["authUrl"]).query)["state"][0]
                 with patch.object(auth_routes.httpx, "Client", return_value=fake_client):
@@ -293,7 +293,7 @@ class LoadBalancingReadinessTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(cb_susp.status_code, 307)
                 self.assertEqual(
                     cb_susp.headers["location"],
-                    "https://encore-dun-eight.vercel.app/signin?github_error=suspended",
+                    "https://useencore.vercel.app/signin?github_error=suspended",
                 )
 
 

@@ -24,6 +24,13 @@ class PublishCorsTests(unittest.IsolatedAsyncioTestCase):
             })
 
     async def test_deployed_frontend_can_publish_with_bearer_token(self):
+        origin = "https://useencore.vercel.app"
+        response = await self.preflight(origin)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["access-control-allow-origin"], origin)
+        self.assertIn("authorization", response.headers["access-control-allow-headers"])
+
+    async def test_legacy_frontend_domain_remains_trusted(self):
         origin = "https://encore-dun-eight.vercel.app"
         response = await self.preflight(origin)
         self.assertEqual(response.status_code, 200)

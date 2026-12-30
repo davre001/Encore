@@ -115,6 +115,7 @@ CORS_ORIGINS = list(dict.fromkeys([
     FRONTEND_ORIGIN.rstrip("/"),
     # Publishing goes directly to Render rather than through the upload proxy.
     # Keep the deployed Encore UI trusted even if Render still has local defaults.
+    "https://useencore.vercel.app",
     "https://encore-dun-eight.vercel.app",
 ]))
 
