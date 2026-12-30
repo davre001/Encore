@@ -767,7 +767,7 @@ export default function RallyWordmarkFooter({
     setSent(true)
   }
 
-  const hasColumns = links.length > 0 || legalLinks.length > 0 || socials.length > 0
+  const hasColumns = links.length > 0 || socials.length > 0
 
   return (
     <footer
@@ -869,6 +869,23 @@ export default function RallyWordmarkFooter({
                 {l}
               </span>
             ))}
+            {legalLinks.length > 0 ? (
+              <nav
+                aria-label="Legal links"
+                style={{
+                  display: "inline-flex",
+                  gap: "0.9rem",
+                  justifyContent: "flex-end",
+                  flexWrap: "wrap",
+                }}
+              >
+                {legalLinks.map((l) => (
+                  <a key={l.label} className="rwf-a rwf-m" href={l.href}>
+                    {l.label}
+                  </a>
+                ))}
+              </nav>
+            ) : null}
             {copyright.map((l) => (
               <span key={l} className="rwf-m">
                 {l}

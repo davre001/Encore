@@ -19,11 +19,15 @@ export default function Footer({ signedIn = false }: FooterProps) {
           <Link href="/analytics">Analytics</Link>
           <Link href="/settings">Settings</Link>
           <Link href="/profile">Profile</Link>
+          <Link href="/privacy">Privacy</Link>
+          <Link href="/terms">Terms</Link>
         </nav>
       ) : (
         <nav className="footer__links">
           <Link href="/signin">Sign in</Link>
           <Link href="/signup">Sign up</Link>
+          <Link href="/privacy">Privacy</Link>
+          <Link href="/terms">Terms</Link>
         </nav>
       )}
       <p className="footer__note">The second take is the one that lands.</p>

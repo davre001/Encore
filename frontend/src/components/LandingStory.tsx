@@ -199,7 +199,10 @@ export default function LandingStory() {
           email="hello@encore.studio"
           contactLines={[]}
           links={[]}
-          legalLinks={[]}
+          legalLinks={[
+            { label: "Privacy Policy", href: "/privacy" },
+            { label: "Terms of Service", href: "/terms" },
+          ]}
           socials={[]}
           showSubscribe={false}
           copyright={["© 2026 Encore"]}

@@ -293,6 +293,24 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
                 {mode === "signup" ? "Sign in" : "Sign up"}
               </Link>
             </p>
+
+            <p className="mt-6 text-center text-xs text-white/45">
+              By continuing, you agree to Encore&apos;s{" "}
+              <Link
+                href="/terms"
+                className="text-white/70 underline underline-offset-4 transition-colors hover:text-white"
+              >
+                Terms of Service
+              </Link>{" "}
+              and{" "}
+              <Link
+                href="/privacy"
+                className="text-white/70 underline underline-offset-4 transition-colors hover:text-white"
+              >
+                Privacy Policy
+              </Link>
+              .
+            </p>
           </div>
         </div>
 

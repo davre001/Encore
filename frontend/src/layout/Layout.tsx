@@ -14,7 +14,7 @@ type LayoutProps = {
  * Public, full-bleed routes that never wear the app chrome — even for a
  * signed-in user. Landing is a marketing page; sign-in/up own their own layout.
  */
-const BARE_ROUTES = new Set(["/", "/signin", "/signup", "/admin/invite"]);
+const BARE_ROUTES = new Set(["/", "/signin", "/signup", "/admin/invite", "/privacy", "/terms"]);
 
 /*
  * Signed-in but full-screen: the cut room is its own workspace and takes over
