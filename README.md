@@ -1,3 +1,11 @@
+<p align="left">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="frontend/public/brand/encore-logo-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="frontend/public/brand/encore-logo-light.svg" />
+    <img alt="Encore" src="frontend/public/brand/encore-logo-dark.svg" width="180" />
+  </picture>
+</p>
+
 # Encore
 
 **The second take that lands.** Upload a long video, review the standout moments Encore proposes, accept or reject each one, and Encore cuts the clip, writes minimal editorial captions, generates the post copy and hashtags, and publishes directly to YouTube Shorts. Later it checks the live post, grades whether it hit or flopped against your rolling median, and feeds that outcome back into your playbook memory so every suggestion gets sharper.

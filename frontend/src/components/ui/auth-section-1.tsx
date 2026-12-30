@@ -12,6 +12,7 @@ import {
   verifyEmailCode,
 } from "@/api/client";
 import { DominoCode } from "@/components/ui/domino-code";
+import { EncoreMark } from "@/components/EncoreLogo";
 import { Spokes } from "@/components/ui/spokes";
 import { useAuth } from "@/context/AuthContext";
 import { useGoogleSignIn } from "@/hooks/useGoogleSignIn";
@@ -201,6 +202,13 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
               >
                 <ArrowLeft className="size-4" aria-hidden="true" />
                 <span>Back</span>
+              </Link>
+              <Link
+                href="/"
+                className="inline-flex items-center gap-2 text-white transition-opacity hover:opacity-90"
+              >
+                <EncoreMark size={20} />
+                <span className="text-sm font-semibold tracking-[-0.03em]">Encore</span>
               </Link>
             </div>
 

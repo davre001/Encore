@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Inter, Geist_Mono, Archivo } from "next/font/google";
 import { AuthProvider } from "@/context/AuthContext";
 import Layout from "@/layout/Layout";
@@ -38,9 +38,14 @@ const archivo = Archivo({
 });
 
 export const metadata: Metadata = {
+  applicationName: "Encore",
   title: "Encore: the second take that lands",
   description:
     "Upload a long video. Approve the moments. Encore captions, posts, and comes back when a clip flops.",
+};
+
+export const viewport: Viewport = {
+  themeColor: "#000000",
 };
 
 export default function RootLayout({

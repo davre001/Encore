@@ -22,6 +22,7 @@ import {
 import * as api from "@/api/client";
 import { useAuth } from "@/context/AuthContext";
 import { DominoCode } from "@/components/ui/domino-code";
+import { EncoreMark } from "@/components/EncoreLogo";
 import { Spokes } from "@/components/ui/spokes";
 import { AdminBarChart, AdminLineChart } from "@/components/charts/AdminAnalyticsCharts";
 import type { AnalyticsRange } from "@/components/charts/WeeklyPostsChart";
@@ -622,7 +623,10 @@ export default function AdminView() {
   return (
     <main className="admin">
       <header className="admin__header">
-        <span className="admin__eyebrow">Encore Operations</span>
+        <span className="admin__eyebrow" style={{ display: "inline-flex", alignItems: "center", gap: "0.45rem" }}>
+          <EncoreMark size={16} />
+          Encore Operations
+        </span>
         <h1>Admin Console</h1>
         <p className="admin__subtitle">
           Monitor platform analytics, AI pipelines, storage, users, and admin access.

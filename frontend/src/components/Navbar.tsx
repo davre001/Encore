@@ -30,6 +30,7 @@ import {
 import { useReducedMotionSafe } from "@/components/motion/useReducedMotionSafe";
 import { DUR, EASE, springSoft } from "@/lib/motion";
 import { useAuth } from "@/context/AuthContext";
+import { EncoreMark } from "@/components/EncoreLogo";
 import * as api from "@/api/client";
 import type { NotificationItem, NotificationKind } from "@/types";
 
@@ -382,7 +383,7 @@ function NavbarContent() {
         href="/home"
         onClick={() => setOpen(false)}
       >
-        <span className="nav__glyph" aria-hidden="true" />
+        <EncoreMark size={22} />
         <span>Encore</span>
       </Link>
       <button
@@ -431,7 +432,7 @@ function NavbarContent() {
           href="/home"
           onClick={() => setOpen(false)}
         >
-          <span className="nav__glyph flex-shrink-0" aria-hidden="true" />
+          <EncoreMark size={22} />
           <motion.span
             initial={false}
             animate={{
