@@ -657,6 +657,27 @@ async def diagnose_project_flop(
                 likes = int(live["likes"])
                 comments = int(live["comments"])
 
+        experience_level = "new"
+        subscriber_count = 0
+        if user_id:
+            db_user = db.query(User).filter(User.id == user_id).first()
+            if db_user:
+                if db_user.experience_level in ("new", "intermediate", "expert"):
+                    experience_level = db_user.experience_level
+                subscriber_count = int(db_user.subscriber_count or 0)
+
+        stored_verdict = (project.verdict if project else None) or (pa_row.verdict if pa_row else None)
+        if stored_verdict in ("mid", "flop"):
+            resolved_verdict = stored_verdict
+        else:
+            resolved_verdict = analytics_service.grade(
+                views,
+                median=median_views,
+                experience_level=experience_level,
+                subscriber_count=subscriber_count,
+            )
+        target_verdict = "mid" if resolved_verdict == "mid" else "flop"
+
         if project:
             src_path = _resolve_video_path(project)
         else:
@@ -675,7 +696,7 @@ async def diagnose_project_flop(
                         src_path = src
         transcript = storage.get_transcript(video_id) if video_id else None
 
-    cache_key = f"v2:{project_id}:{views}"
+    cache_key = f"v3:{project_id}:{target_verdict}:{views}"
     cache = _load_diagnosis_cache()
     cached = cache.get(cache_key)
     if (
@@ -699,6 +720,7 @@ async def diagnose_project_flop(
         likes=likes,
         comments=comments,
         transcript=transcript,
+        verdict=target_verdict,
     )
 
     if result:
@@ -720,14 +742,25 @@ async def diagnose_project_flop(
             watched_video=result["watched_video"],
         )
 
-    fallback_reasons = [
-        f"This video got {views:,} views after more than 24 hours (your usual median is {median_views:,}).",
-        "The opening seconds likely didn't grab attention fast enough to keep people watching.",
-    ]
-    fallback_suggestions = [
-        "Cut any slow pause at the very start so the video opens right on the main moment or line.",
-        "Make sure your face is well lit, framed clearly, and the audio sounds crisp right from second one.",
-    ]
+    if target_verdict == "mid":
+        fallback_reasons = [
+            f"This video reached {views:,} views (your channel median is {median_views:,}), landing in the middle without enough momentum to break out.",
+            "The opening hook or mid-clip pacing likely held steady viewers back from rewatching, liking, or sharing.",
+        ]
+        fallback_suggestions = [
+            "Tighten the first 1 to 2 seconds so the clip starts straight on the sharpest line or visual moment.",
+            "Cut any small pauses or dead air in the middle of the clip to keep energy rising all the way to the payoff.",
+            "Strengthen the on-screen opening caption or visual framing so scrolling viewers stop immediately.",
+        ]
+    else:
+        fallback_reasons = [
+            f"This video got {views:,} views after more than 24 hours (your usual median is {median_views:,}).",
+            "The opening seconds likely didn't grab attention fast enough to keep people watching.",
+        ]
+        fallback_suggestions = [
+            "Cut any slow pause at the very start so the video opens right on the main moment or line.",
+            "Make sure your face is well lit, framed clearly, and the audio sounds crisp right from second one.",
+        ]
     return FlopDiagnosisResponse(
         reasons=fallback_reasons,
         suggestions=fallback_suggestions,

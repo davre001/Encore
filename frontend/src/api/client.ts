@@ -169,12 +169,21 @@ async function fetchWithTimeout(
   }
 }
 
+export const MAX_VIDEO_UPLOAD_MB = 50;
+export const MAX_VIDEO_UPLOAD_BYTES = MAX_VIDEO_UPLOAD_MB * 1024 * 1024;
+
 /** Upload a video file to kick off duration probe + background moment detection. */
 export async function uploadVideo(
   file: File,
   onProgress?: (progress: number, message: string) => void,
   recovery: RecoveryOptions = {},
 ): Promise<Video> {
+  if (file.size > MAX_VIDEO_UPLOAD_BYTES) {
+    const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
+    throw new Error(
+      `Video is too large (${sizeMb} MB). Maximum upload size is ${MAX_VIDEO_UPLOAD_MB} MB.`,
+    );
+  }
   const filename = file.name || "take.mp4";
   const connection = (navigator as Navigator & { connection?: { downlink?: number } }).connection;
   const slowConnection = (connection?.downlink ?? 10) < 2;

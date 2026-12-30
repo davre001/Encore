@@ -322,6 +322,26 @@ def check_and_send_due_reviews(target_user_id: Optional[str] = None) -> int:
                             ai_improvements = review.get("ai_improvements") or []
                             if ai_improvements:
                                 playbook.record_ai_lessons(ai_improvements)
+                        if not reasons or not suggestions:
+                            if verdict == "mid":
+                                reasons = reasons or [
+                                    f"This video reached {views:,} views (your channel median is {median_views:,}), landing in the middle without enough momentum to break out.",
+                                    "The opening hook or mid-clip pacing likely held steady viewers back from rewatching, liking, or sharing.",
+                                ]
+                                suggestions = suggestions or [
+                                    "Tighten the first 1 to 2 seconds so the clip starts straight on the sharpest line or visual moment.",
+                                    "Cut any small pauses or dead air in the middle of the clip to keep energy rising to the payoff.",
+                                    "Strengthen the on-screen opening caption or visual framing so scrolling viewers stop immediately.",
+                                ]
+                            else:
+                                reasons = reasons or [
+                                    f"This video got {views:,} views after {window_hours} hours (your channel median is {median_views:,}).",
+                                    "The opening seconds likely didn't grab attention fast enough to keep people watching.",
+                                ]
+                                suggestions = suggestions or [
+                                    "Cut any slow pause at the very start so the video opens right on the main moment or line.",
+                                    "Make sure your face is well lit, framed clearly, and the audio sounds crisp right from second one.",
+                                ]
 
                     delivered = email_service.send_performance_review_email(
                         to_email=user.email,

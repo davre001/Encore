@@ -638,6 +638,7 @@ export default function Editor() {
   const [monitorEl, setMonitorEl] = useState<HTMLDivElement | null>(null);
   const stageFileRef = useRef<HTMLInputElement>(null);
   const [stageDrag, setStageDrag] = useState(false);
+  const [uploadNotice, setUploadNotice] = useState<string | null>(null);
 
   // Project persistence and auto-save
   const [projectId, setProjectId] = useState<string | null>(null);
@@ -1278,6 +1279,14 @@ export default function Editor() {
   /* ---- Take ---- */
 
   async function handleUpload(file: File) {
+    if (file.size > api.MAX_VIDEO_UPLOAD_BYTES) {
+      const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
+      const message = `This video is ${sizeMb} MB. Maximum upload size is ${api.MAX_VIDEO_UPLOAD_MB} MB.`;
+      setUploadNotice(message);
+      showStatus(message);
+      return;
+    }
+    setUploadNotice(null);
     setStartMinimizedOnRestore(false);
     setResumedProject(false);
     sourceUnavailableRef.current = false;
@@ -1682,7 +1691,21 @@ export default function Editor() {
   }
 
   function takeStageFile(file: File | undefined) {
-    if (!file || !file.type.startsWith("video/")) return;
+    if (!file) return;
+    if (!file.type.startsWith("video/")) {
+      const message = "Please choose a valid video file.";
+      setUploadNotice(message);
+      showStatus(message);
+      return;
+    }
+    if (file.size > api.MAX_VIDEO_UPLOAD_BYTES) {
+      const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
+      const message = `This video is ${sizeMb} MB. Maximum upload size is ${api.MAX_VIDEO_UPLOAD_MB} MB.`;
+      setUploadNotice(message);
+      showStatus(message);
+      return;
+    }
+    setUploadNotice(null);
     void handleUpload(file);
   }
 
@@ -4477,6 +4500,14 @@ export default function Editor() {
                       <Plus />
                     </span>
                     <strong>Import media</strong>
+                    <span className="cut__empty-sub">
+                      Drop a video or click to browse · Max {api.MAX_VIDEO_UPLOAD_MB} MB
+                    </span>
+                    {uploadNotice ? (
+                      <span className="cut__empty-error" role="alert">
+                        {uploadNotice}
+                      </span>
+                    ) : null}
                   </button>
                 )}
                 <input
@@ -4485,7 +4516,11 @@ export default function Editor() {
                   type="file"
                   accept="video/*"
                   hidden
-                  onChange={(event) => takeStageFile(event.target.files?.[0])}
+                  onChange={(event) => {
+                    const picked = event.target.files?.[0];
+                    event.target.value = "";
+                    takeStageFile(picked);
+                  }}
                 />
               </div>
             )}

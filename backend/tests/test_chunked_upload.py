@@ -89,6 +89,47 @@ class ChunkedUploadTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(self.saved, b"abcdefghij")
 
+    async def test_upload_size_limit_rejects_oversized_files(self):
+        with patch.object(videos, "MAX_VIDEO_UPLOAD_BYTES", 8), patch.object(videos, "MAX_VIDEO_UPLOAD_MB", 50):
+            # 1. Chunked start rejects oversized declared size
+            res_start = await self.client.post(
+                "/api/videos/chunked/start",
+                params={"filename": "big.mp4", "size": 9, "chunk_size": 4},
+            )
+            self.assertEqual(res_start.status_code, 413)
+            self.assertIn("50 MB", res_start.json()["detail"])
+
+            # 2. Legacy append-only chunk rejects when cumulative bytes exceed limit
+            legacy_base = await self.start(indexed=False)
+            ok_chunk = await self.client.post(legacy_base + "/chunk", content=b"12345678")
+            self.assertEqual(ok_chunk.status_code, 200)
+            over_chunk = await self.client.post(legacy_base + "/chunk", content=b"9")
+            self.assertEqual(over_chunk.status_code, 413)
+
+            # 3. Raw upload rejects oversized body
+            raw_over = await self.client.post(
+                "/api/videos/raw",
+                params={"filename": "big.mp4"},
+                content=b"123456789",
+            )
+            self.assertEqual(raw_over.status_code, 413)
+
+            # 4. Multipart upload rejects oversized body
+            mp_over = await self.client.post(
+                "/api/videos",
+                files={"file": ("big.mp4", b"123456789", "video/mp4")},
+            )
+            self.assertEqual(mp_over.status_code, 413)
+
+            # 5. File exactly at limit still succeeds
+            raw_ok = await self.client.post(
+                "/api/videos/raw",
+                params={"filename": "ok.mp4"},
+                content=b"12345678",
+            )
+            self.assertEqual(raw_ok.status_code, 200)
+            self.assertEqual(self.saved, b"12345678")
+
 
 if __name__ == "__main__":
     unittest.main()

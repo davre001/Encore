@@ -389,7 +389,7 @@ export default function History() {
         <Stagger className="hist__list" stagger={0.04} inView={false}>
           <AnimatePresence initial={false}>
             {shown.map((item) => {
-              const isFlop = item.verdict === "flop";
+              const canDiagnose = item.verdict === "flop" || item.verdict === "mid";
               const aiDiag = aiDiagnoses[item.id];
               const isDiagnosing = Boolean(diagnosingIds[item.id]);
               const diagnosis = aiDiag ?? diagnoseFlop(item, all);
@@ -436,7 +436,7 @@ export default function History() {
                         {item.source}
                         {item.range ? ` · ${item.range}` : ""} · {formatWhen(item.updatedAt)}
                       </p>
-                      {isFlop ? (
+                      {canDiagnose ? (
                         <button
                           type="button"
                           className={open ? "hist__why-toggle is-on" : "hist__why-toggle"}
@@ -568,7 +568,7 @@ export default function History() {
                   </div>
 
                   <AnimatePresence initial={false}>
-                    {open && isFlop ? (
+                    {open && canDiagnose ? (
                       <motion.div
                         className="hist__why"
                         initial={{ height: 0, opacity: 0 }}
@@ -612,7 +612,7 @@ export default function History() {
 
                             <section>
                               <h3>
-                                <Lightbulb /> Try instead
+                                <Lightbulb /> Possible solutions
                               </h3>
                               <ul>
                                 {diagnosis.suggestions.map((suggestion) => (

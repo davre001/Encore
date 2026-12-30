@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
 
 from .. import storage
+from ..config import MAX_VIDEO_UPLOAD_BYTES, MAX_VIDEO_UPLOAD_MB
 from ..db import SessionLocal
 from ..dependencies import get_user_id
 from ..models.schemas import AnalysisStatus, Video
@@ -106,6 +107,13 @@ def _status(video_id: str, stage: str, message: str, **extra) -> None:
             "done": stage in {"complete", "empty", "error"},
             **extra,
         },
+    )
+
+
+def _too_large_error() -> HTTPException:
+    return HTTPException(
+        status_code=413,
+        detail=f"Video exceeds the {MAX_VIDEO_UPLOAD_MB} MB maximum upload size.",
     )
 
 
@@ -251,7 +259,12 @@ async def upload_video(
     file: UploadFile = File(...),
     user_id: Optional[str] = Depends(get_user_id),
 ) -> Video:
-    src_path = storage.save_upload(file)
+    try:
+        src_path = storage.save_upload(file, max_bytes=MAX_VIDEO_UPLOAD_BYTES)
+    except ValueError as exc:
+        if str(exc) == "VIDEO_TOO_LARGE":
+            raise _too_large_error() from exc
+        raise
     return _save_video_record(
         src_path=src_path,
         filename=file.filename,
@@ -273,6 +286,8 @@ def start_chunked_upload(
     if size is not None or chunk_size is not None:
         if size is None or size <= 0 or chunk_size is None or not 0 < chunk_size <= 4 * 1024 * 1024:
             raise HTTPException(status_code=400, detail="Invalid upload size.")
+        if size > MAX_VIDEO_UPLOAD_BYTES:
+            raise _too_large_error()
         if shutil.disk_usage(storage.UPLOAD_DIR).free < 2 * size + 64 * 1024 * 1024:
             raise HTTPException(status_code=507, detail="Not enough space for this video.")
         with open(part_path + ".json", "w", encoding="utf-8") as out:
@@ -296,6 +311,8 @@ def _write_upload_chunk(part_path: str, chunk: bytes, index: Optional[int], user
     manifest = _upload_manifest(part_path, user_id)
     target = part_path
     if manifest:
+        if manifest["size"] > MAX_VIDEO_UPLOAD_BYTES:
+            raise _too_large_error()
         count = (manifest["size"] + manifest["chunkSize"] - 1) // manifest["chunkSize"]
         if index is None or not 0 <= index < count:
             raise HTTPException(status_code=400, detail="Invalid upload chunk index.")
@@ -303,6 +320,12 @@ def _write_upload_chunk(part_path: str, chunk: bytes, index: Optional[int], user
         if len(chunk) != expected:
             raise HTTPException(status_code=400, detail="Upload chunk size does not match.")
         target = f"{part_path}.chunk-{index}"
+    else:
+        existing_size = os.path.getsize(part_path) if os.path.exists(part_path) else 0
+        if existing_size + len(chunk) > MAX_VIDEO_UPLOAD_BYTES:
+            if os.path.exists(part_path):
+                os.remove(part_path)
+            raise _too_large_error()
     free = shutil.disk_usage(os.path.dirname(part_path)).free
     if free < len(chunk) + 64 * 1024 * 1024:
         raise HTTPException(status_code=507, detail="Not enough space for this video.")
@@ -371,6 +394,15 @@ def _finish_chunked_upload(upload_id: str, filename: Optional[str], user_id: Opt
     if manifest:
         count = (manifest["size"] + manifest["chunkSize"] - 1) // manifest["chunkSize"]
         paths = [f"{part_path}.chunk-{index}" for index in range(count)]
+        if manifest["size"] > MAX_VIDEO_UPLOAD_BYTES:
+            for path in paths:
+                if os.path.exists(path):
+                    os.remove(path)
+            if os.path.exists(part_path + ".json"):
+                os.remove(part_path + ".json")
+            if os.path.exists(part_path):
+                os.remove(part_path)
+            raise _too_large_error()
         for index, path in enumerate(paths):
             expected = min(manifest["chunkSize"], manifest["size"] - index * manifest["chunkSize"])
             if not os.path.exists(path) or os.path.getsize(path) != expected:
@@ -385,7 +417,11 @@ def _finish_chunked_upload(upload_id: str, filename: Optional[str], user_id: Opt
         for path in paths:
             os.remove(path)
         os.remove(part_path + ".json")
-    if os.path.getsize(part_path) <= 0:
+    assembled_size = os.path.getsize(part_path)
+    if assembled_size > MAX_VIDEO_UPLOAD_BYTES:
+        os.remove(part_path)
+        raise _too_large_error()
+    if assembled_size <= 0:
         os.remove(part_path)
         raise HTTPException(status_code=400, detail="Upload body was empty.")
     final_path = part_path[:-5]
@@ -412,7 +448,13 @@ async def upload_video_raw(
                 if not chunk:
                     continue
                 wrote += len(chunk)
+                if wrote > MAX_VIDEO_UPLOAD_BYTES:
+                    raise _too_large_error()
                 out.write(chunk)
+    except HTTPException:
+        if os.path.exists(src_path):
+            os.remove(src_path)
+        raise
     except Exception as exc:
         if os.path.exists(src_path):
             os.remove(src_path)

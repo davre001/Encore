@@ -543,7 +543,7 @@ def send_performance_review_email(
         headline = f"Your {window_hours}-hour review is ready: Mid"
         intro = (
             f"After {window_hours} hours live, \"{title}\" performed right around your "
-            f"middle range. Here are a few things you can improve to push the next one into a hit."
+            f"middle range. Here is what went wrong and possible solutions to push the next one into a hit."
         )
     else:
         subject = f"{window_hours}h Review: \"{title}\" flopped ({views:,} views)"
@@ -568,12 +568,11 @@ def send_performance_review_email(
     if post_url:
         text_parts.append(f"Watch on YouTube: {post_url}")
 
-    if verdict_norm == "flop" and reasons_list:
+    if verdict_norm in {"flop", "mid"} and reasons_list:
         text_parts.append("\nWhat went wrong:")
         text_parts.extend(f"- {r}" for r in reasons_list)
     if verdict_norm in {"flop", "mid"} and suggestions_list:
-        heading = "What to try instead:" if verdict_norm == "flop" else "Things you can improve:"
-        text_parts.append(f"\n{heading}")
+        text_parts.append("\nPossible solutions:")
         text_parts.extend(f"- {s}" for s in suggestions_list)
     text_parts.append("\nEncore")
     text_body = "\n".join(text_parts)
@@ -588,11 +587,9 @@ def send_performance_review_email(
         )
 
     extra_html = ""
-    if verdict_norm == "flop":
+    if verdict_norm in {"flop", "mid"}:
         extra_html += _html_list("What went wrong", reasons_list)
-        extra_html += _html_list("What to try instead", suggestions_list)
-    elif verdict_norm == "mid":
-        extra_html += _html_list("Things you can improve", suggestions_list)
+        extra_html += _html_list("Possible solutions", suggestions_list)
 
     link_html = (
         f"<p style='margin-top:20px;'><a href='{post_url}' style='color:#f97316;text-decoration:underline;'>Watch on YouTube</a></p>"

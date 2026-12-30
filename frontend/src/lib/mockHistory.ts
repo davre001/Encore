@@ -270,19 +270,32 @@ export function diagnoseFlop(
   item: HistoryItem,
   all: HistoryItem[],
 ): Diagnosis | null {
-  if (item.verdict !== "flop" || item.views === undefined) return null;
+  if ((item.verdict !== "flop" && item.verdict !== "mid") || item.views === undefined) {
+    return null;
+  }
 
+  const isMid = item.verdict === "mid";
   const reasons: string[] = [];
   const suggestions: string[] = [];
 
   if (item.median > 0) {
     const share = Math.round((item.views / item.median) * 100);
     reasons.push(
-      `Reached ${item.views.toLocaleString()} views (${share}% of your ${item.median.toLocaleString()} median).`,
+      isMid
+        ? `Reached ${item.views.toLocaleString()} views (${share}% of your ${item.median.toLocaleString()} median), staying in the middle instead of breaking out.`
+        : `Reached ${item.views.toLocaleString()} views (${share}% of your ${item.median.toLocaleString()} median).`,
     );
   } else {
     reasons.push(
-      `Recorded ${item.views.toLocaleString()} views on YouTube after 24 hours.`,
+      isMid
+        ? `Recorded ${item.views.toLocaleString()} views after 24 hours, right around your middle range.`
+        : `Recorded ${item.views.toLocaleString()} views on YouTube after 24 hours.`,
+    );
+  }
+
+  if (isMid) {
+    reasons.push(
+      "The opening hook or mid-clip pacing likely kept steady viewers from rewatching, liking, or sharing.",
     );
   }
 
@@ -298,9 +311,18 @@ export function diagnoseFlop(
     );
   }
 
-  suggestions.push(
-    "Re-open this project in the editor to tighten the first 2 seconds or pick a stronger moment.",
-  );
+  if (isMid) {
+    suggestions.push(
+      "Tighten the first 1 to 2 seconds and trim mid-clip pauses so momentum builds to the payoff.",
+    );
+    suggestions.push(
+      "Test a stronger opening caption or visual hook to turn average reach into a hit.",
+    );
+  } else {
+    suggestions.push(
+      "Re-open this project in the editor to tighten the first 2 seconds or pick a stronger moment.",
+    );
+  }
 
   return { reasons, suggestions };
 }

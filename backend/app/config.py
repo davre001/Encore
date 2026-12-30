@@ -21,6 +21,8 @@ def _resolve(path: str) -> str:
 
 UPLOAD_DIR = _resolve(os.getenv("UPLOAD_DIR", "../uploads"))
 DATA_DIR = _resolve(os.getenv("DATA_DIR", "../data"))
+MAX_VIDEO_UPLOAD_MB = int(os.getenv("MAX_VIDEO_UPLOAD_MB", "50"))
+MAX_VIDEO_UPLOAD_BYTES = MAX_VIDEO_UPLOAD_MB * 1024 * 1024
 
 # --- Credentials (empty string = not configured) ---------------------------
 # Minds by Animoca Brands - Builder API. The key is a JWT minted at

@@ -116,10 +116,12 @@ def _update(name: str, record_id: str, patch: dict) -> Optional[dict]:
 
 
 # --- uploads ---------------------------------------------------------------
-def save_upload(file: Any) -> str:
+def save_upload(file: Any, max_bytes: Optional[int] = None) -> str:
     """Persist a FastAPI UploadFile-like object; return the saved path.
 
     Accepts anything with a `.file` stream (UploadFile) or a raw binary stream.
+    Raises ValueError("VIDEO_TOO_LARGE") and removes partial files if max_bytes
+    is exceeded.
     """
     ensure_dirs()
     filename = getattr(file, "filename", "") or ""
@@ -130,8 +132,21 @@ def save_upload(file: Any) -> str:
         source.seek(0)
     except (OSError, AttributeError):
         pass
-    with open(dest, "wb") as out:
-        shutil.copyfileobj(source, out)
+    total = 0
+    try:
+        with open(dest, "wb") as out:
+            while True:
+                buf = source.read(1024 * 1024)
+                if not buf:
+                    break
+                total += len(buf)
+                if max_bytes is not None and total > max_bytes:
+                    raise ValueError("VIDEO_TOO_LARGE")
+                out.write(buf)
+    except Exception:
+        if os.path.exists(dest):
+            os.remove(dest)
+        raise
     return dest
 
 

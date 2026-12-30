@@ -1378,6 +1378,14 @@
   font-size: 0.82rem;
 }
 
+.cut__empty-error {
+  color: #fca5a5;
+  font-size: 0.8rem;
+  max-width: 24rem;
+  line-height: 1.4;
+  margin-top: 0.25rem;
+}
+
 .cut__empty-file {
   display: none;
 }
