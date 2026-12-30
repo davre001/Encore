@@ -30,7 +30,7 @@ import {
 import { useReducedMotionSafe } from "@/components/motion/useReducedMotionSafe";
 import { DUR, EASE, springSoft } from "@/lib/motion";
 import { useAuth } from "@/context/AuthContext";
-import { EncoreMark } from "@/components/EncoreLogo";
+import { EncoreMark, EncoreWordmark } from "@/components/EncoreLogo";
 import * as api from "@/api/client";
 import type { NotificationItem, NotificationKind } from "@/types";
 
@@ -381,10 +381,11 @@ function NavbarContent() {
       <Link
         className="nav__mark"
         href="/home"
+        aria-label="Encore"
         onClick={() => setOpen(false)}
       >
         <EncoreMark size={22} />
-        <span>Encore</span>
+        <EncoreWordmark height={17} />
       </Link>
       <button
         ref={mobileBellRef}
@@ -430,18 +431,20 @@ function NavbarContent() {
         <Link
           className={`nav__mark side__brand${!open ? " is-collapsed" : ""}`}
           href="/home"
+          aria-label="Encore"
           onClick={() => setOpen(false)}
         >
           <EncoreMark size={22} />
           <motion.span
+            className="inline-flex items-center"
             initial={false}
             animate={{
-              display: open ? "inline-block" : "none",
+              display: open ? "inline-flex" : "none",
               opacity: open ? 1 : 0,
             }}
             transition={{ duration: 0.16, ease: "easeOut" }}
           >
-            Encore
+            <EncoreWordmark height={17} />
           </motion.span>
         </Link>
 

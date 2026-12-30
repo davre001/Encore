@@ -1,6 +1,9 @@
 import * as React from "react";
 import { cn } from "@/lib/utils";
 
+const WORDMARK_VIEWBOX = "-21 -229 1326 259";
+const WORDMARK_ASPECT = 1326 / 259;
+
 export interface EncoreMarkProps {
   /** Pixel width and height of the square mark. */
   size?: number;
@@ -61,10 +64,49 @@ export function EncoreMark({
   );
 }
 
+export interface EncoreWordmarkProps {
+  /** Rendered height in pixels; width scales proportionally to preserve geometry. */
+  height?: number;
+  className?: string;
+}
+
+/** Monoline rounded lowercase "encore" wordmark derived from the footer rally glyphs. */
+export function EncoreWordmark({
+  height = 18,
+  className,
+}: EncoreWordmarkProps) {
+  const width = Math.round(height * WORDMARK_ASPECT);
+
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox={WORDMARK_VIEWBOX}
+      width={width}
+      height={height}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={34}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={cn("shrink-0", className)}
+    >
+      <path d="M 19 -123 L 207.37 -66.01 A 106 106 0 1 0 159.0 -5.2" />
+      <path d="M 256 -208 L 246 0" />
+      <path d="M 251.89 -121.74 A 78 78 0 0 1 407.8 -118.0 L 410 0" />
+      <path d="M 622.6 -164.28 A 100 100 0 1 0 622.6 -35.72" />
+      <circle cx={766} cy={-100} r={106} />
+      <path d="M 918 -208 L 908 0" />
+      <path d="M 916.31 -125.15 A 82 82 0 0 1 1032.65 -192.32" />
+      <path d="M 1086 -75 L 1282.23 -116.32 A 106 106 0 1 0 1269.8 -44.0" />
+    </svg>
+  );
+}
+
 const SIZE_MAP = {
-  sm: { mark: 18, text: "text-[1rem]" },
-  md: { mark: 22, text: "text-[1.28rem]" },
-  lg: { mark: 30, text: "text-[1.65rem]" },
+  sm: { mark: 18, wordmark: 14 },
+  md: { mark: 22, wordmark: 17 },
+  lg: { mark: 30, wordmark: 22 },
 } as const;
 
 export interface EncoreLogoProps {
@@ -85,15 +127,13 @@ export function EncoreLogo({
   const dims = SIZE_MAP[size];
 
   return (
-    <span
-      className={cn(
-        "inline-flex items-center gap-2 font-extrabold leading-none tracking-[-0.035em]",
-        className,
-      )}
-    >
+    <span className={cn("inline-flex items-center gap-2 leading-none", className)}>
       <EncoreMark size={dims.mark} variant={variant} />
       {showWordmark ? (
-        <span className={cn(dims.text, wordmarkClassName)}>Encore</span>
+        <>
+          <EncoreWordmark height={dims.wordmark} className={wordmarkClassName} />
+          <span className="sr-only">Encore</span>
+        </>
       ) : null}
     </span>
   );

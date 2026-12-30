@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { EncoreMark } from "@/components/EncoreLogo";
+import { EncoreMark, EncoreWordmark } from "@/components/EncoreLogo";
 
 type FooterProps = {
   signedIn?: boolean;
@@ -8,9 +8,9 @@ type FooterProps = {
 export default function Footer({ signedIn = false }: FooterProps) {
   return (
     <footer className="footer">
-      <Link className="footer__brand" href={signedIn ? "/home" : "/"}>
+      <Link className="footer__brand" href={signedIn ? "/home" : "/"} aria-label="Encore">
         <EncoreMark size={18} />
-        Encore
+        <EncoreWordmark height={14} />
       </Link>
       {signedIn ? (
         <nav className="footer__links">

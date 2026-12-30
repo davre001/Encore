@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useEffect } from "react";
 import LandingHero from "@/components/LandingHero";
 import LandingStory from "@/components/LandingStory";
-import { EncoreMark } from "@/components/EncoreLogo";
+import { EncoreMark, EncoreWordmark } from "@/components/EncoreLogo";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/context/AuthContext";
 
@@ -23,9 +23,9 @@ export default function Landing() {
     <div className="landing landing--agent bg-black text-foreground">
       <header className="sticky top-0 z-40 border-b border-white/10 bg-black/75 backdrop-blur-xl">
         <div className="landing-sticky-bar">
-          <Link href="/" className="nav__mark text-white">
+          <Link href="/" className="nav__mark text-white" aria-label="Encore">
             <EncoreMark size={22} />
-            Encore
+            <EncoreWordmark height={17} />
           </Link>
 
           <Button variant="outline" size="sm" asChild>
