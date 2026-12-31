@@ -502,7 +502,11 @@ def update_profile(
     if body.experience_level is not None:
         user.experience_level = body.experience_level
     if body.subscriber_count is not None:
-        user.subscriber_count = max(0, int(body.subscriber_count))
+        yt_conn = storage.get_youtube_connection(user.id)
+        if yt_conn and yt_conn.get("subscriberCount") is not None:
+            user.subscriber_count = max(0, int(yt_conn["subscriberCount"]))
+        else:
+            user.subscriber_count = max(0, int(body.subscriber_count))
     if body.onboarded is not None:
         user.onboarded = bool(body.onboarded)
     db.commit()

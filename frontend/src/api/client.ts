@@ -764,8 +764,11 @@ export async function getYouTubeStatus(): Promise<YouTubeStatus> {
   return (await getYouTubeStatusWithMeta()).data;
 }
 
-export async function connectYouTube(): Promise<{ authUrl: string }> {
-  const res = await fetch(`${API}/youtube/connect`, {
+export async function connectYouTube(
+  returnTo?: "/settings" | "/onboarding" | "/profile",
+): Promise<{ authUrl: string }> {
+  const qs = returnTo ? `?return_to=${encodeURIComponent(returnTo)}` : "";
+  const res = await fetch(`${API}/youtube/connect${qs}`, {
     method: "POST",
     credentials: "include",
     cache: "no-store",
