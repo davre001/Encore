@@ -19,6 +19,8 @@ data/*
 *.mp4
 *.webm
 *.mov
+!frontend/public/media/*.mp4
+!frontend/public/media/*.webm
 
 # Dev-server logs and local UI-review screenshots (not part of the app source)
 *.log
