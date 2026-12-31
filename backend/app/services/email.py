@@ -462,82 +462,6 @@ def _brand_base_url() -> str:
     return configured or "https://useencore.vercel.app"
 
 
-def _safe_https_url(url: str | None) -> str | None:
-    if not url:
-        return None
-    cleaned = str(url).strip()
-    if cleaned.lower().startswith("https://"):
-        return cleaned
-    return None
-
-
-def _lookup_recipient_profile(
-    to_email: str,
-    name: str | None = None,
-    picture: str | None = None,
-) -> tuple[str | None, str | None]:
-    resolved_name = name.strip() if isinstance(name, str) and name.strip() else None
-    resolved_picture = picture.strip() if isinstance(picture, str) and picture.strip() else None
-    if resolved_name is not None and resolved_picture is not None:
-        return resolved_name, resolved_picture
-    normalized = (to_email or "").strip().lower()
-    if not normalized:
-        return resolved_name, resolved_picture
-    try:
-        from ..db import SessionLocal
-        from ..models.user import User
-
-        with SessionLocal() as db:
-            row = db.query(User).filter(User.email == normalized).first()
-            if row:
-                if resolved_name is None and row.name:
-                    resolved_name = row.name.strip() or None
-                if resolved_picture is None and row.picture:
-                    resolved_picture = row.picture.strip() or None
-    except Exception:
-        pass
-    return resolved_name, resolved_picture
-
-
-def _render_avatar_html(
-    to_email: str,
-    name: str | None,
-    picture: str | None,
-) -> str:
-    local_part = (to_email or "").split("@", 1)[0].strip() or "Creator"
-    display_name = (name or "").strip() or local_part
-    if len(display_name) > 24:
-        display_name = display_name[:22].rstrip() + "..."
-    safe_name = html.escape(display_name, quote=True)
-    initial = html.escape((display_name[0] if display_name else "E").upper(), quote=True)
-    safe_pic = _safe_https_url(picture)
-
-    if safe_pic:
-        esc_pic = html.escape(safe_pic, quote=True)
-        avatar_cell = (
-            f'<img src="{esc_pic}" alt="{safe_name}" width="32" height="32" '
-            'style="display:block;width:32px;height:32px;border-radius:999px;'
-            'object-fit:cover;border:1px solid #2e2e34;background:#16161a;" />'
-        )
-    else:
-        avatar_cell = (
-            '<div style="width:32px;height:32px;border-radius:999px;'
-            'background:#16161a;border:1px solid #2e2e34;color:#ffffff;'
-            'font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,sans-serif;'
-            'font-size:13px;font-weight:600;line-height:30px;text-align:center;">'
-            f"{initial}</div>"
-        )
-
-    return (
-        '<table role="presentation" cellpadding="0" cellspacing="0" border="0" align="right">'
-        "<tr>"
-        f'<td style="padding-right:8px;vertical-align:middle;font-size:12px;color:#a1a1aa;white-space:nowrap;">{safe_name}</td>'
-        f'<td style="vertical-align:middle;">{avatar_cell}</td>'
-        "</tr>"
-        "</table>"
-    )
-
-
 def _render_otp_block(code: str, expires_label: str) -> str:
     safe_code = html.escape(str(code), quote=True)
     safe_exp = html.escape(expires_label, quote=True)
@@ -574,14 +498,11 @@ def _render_cta_button(label: str, href: str) -> str:
 
 def _render_email_shell(
     *,
-    to_email: str,
     category: str,
     title: str,
     intro: str,
     body_html: str,
     footer_note: str,
-    recipient_name: str | None = None,
-    recipient_picture: str | None = None,
     badge_text: str | None = None,
     badge_color: str = "#d4d4d8",
 ) -> str:
@@ -589,11 +510,6 @@ def _render_email_shell(
     esc_brand = html.escape(brand_url, quote=True)
     logo_url = f"{esc_brand}/brand/email-logo-dark.png"
     icon_url = f"{esc_brand}/brand/icon-192.png"
-
-    resolved_name, resolved_picture = _lookup_recipient_profile(
-        to_email, name=recipient_name, picture=recipient_picture
-    )
-    avatar_html = _render_avatar_html(to_email, resolved_name, resolved_picture)
 
     pill_text = html.escape(badge_text or category, quote=True)
     safe_title = html.escape(title, quote=True)
@@ -625,7 +541,9 @@ def _render_email_shell(
                       </a>
                     </td>
                     <td align="right" style="vertical-align:middle;">
-                      {avatar_html}
+                      <span style="display:inline-block;padding:4px 10px;border-radius:999px;background:#141418;border:1px solid #27272a;color:{safe_color};font-size:11px;font-weight:600;letter-spacing:0.08em;text-transform:uppercase;white-space:nowrap;">
+                        {pill_text}
+                      </span>
                     </td>
                   </tr>
                 </table>
@@ -633,10 +551,7 @@ def _render_email_shell(
             </tr>
             <tr>
               <td style="padding:28px 26px 26px;">
-                <span style="display:inline-block;padding:4px 10px;border-radius:999px;background:#141418;border:1px solid #27272a;color:{safe_color};font-size:11px;font-weight:600;letter-spacing:0.08em;text-transform:uppercase;">
-                  {pill_text}
-                </span>
-                <h1 style="margin:14px 0 10px;font-size:22px;font-weight:600;letter-spacing:-0.025em;line-height:1.25;color:#ffffff;">
+                <h1 style="margin:0 0 10px;font-size:22px;font-weight:600;letter-spacing:-0.025em;line-height:1.25;color:#ffffff;">
                   {safe_title}
                 </h1>
                 <p style="margin:0;font-size:14px;line-height:1.6;color:#a1a1aa;">
@@ -676,12 +591,7 @@ def _render_email_shell(
 </html>"""
 
 
-def send_test_email(
-    to_email: str,
-    *,
-    recipient_name: str | None = None,
-    recipient_picture: str | None = None,
-) -> bool:
+def send_test_email(to_email: str) -> bool:
     """Send a diagnostic test email from the Admin Console."""
     subject = "Encore production email test"
     text_body = (
@@ -697,26 +607,17 @@ def send_test_email(
         "</td></tr></table>"
     )
     html_body = _render_email_shell(
-        to_email=to_email,
         category="Diagnostics",
         title="Encore email delivery works",
         intro="This diagnostic message confirms your active email provider can deliver branded emails reliably.",
         body_html=body_html,
         footer_note="Sent from the Encore Admin Console.",
-        recipient_name=recipient_name,
-        recipient_picture=recipient_picture,
         badge_color="#22c55e",
     )
     return _send_email(to_email, subject, text_body, html_body)
 
 
-def send_password_reset_email(
-    to_email: str,
-    code: str,
-    *,
-    recipient_name: str | None = None,
-    recipient_picture: str | None = None,
-) -> bool:
+def send_password_reset_email(to_email: str, code: str) -> bool:
     """Send the 6-digit password reset verification code to the user's email address."""
     subject = f"{code} is your Encore password reset code"
     text_body = (
@@ -728,14 +629,11 @@ def send_password_reset_email(
     )
     body_html = _render_otp_block(code, "Expires in 15 minutes")
     html_body = _render_email_shell(
-        to_email=to_email,
         category="Security",
         title="Reset your password",
         intro="Use the 6-digit verification code below to reset your Encore password.",
         body_html=body_html,
         footer_note="If you did not request a password reset, you can safely ignore this email.",
-        recipient_name=recipient_name,
-        recipient_picture=recipient_picture,
     )
     return _send_email(to_email, subject, text_body, html_body)
 
@@ -753,8 +651,6 @@ def send_performance_review_email(
     window_hours: int = 24,
     reasons: list[str] | None = None,
     suggestions: list[str] | None = None,
-    recipient_name: str | None = None,
-    recipient_picture: str | None = None,
 ) -> bool:
     """Send the post-upload performance review email after the user's chosen window."""
     verdict_norm = verdict.lower()
@@ -858,7 +754,6 @@ def send_performance_review_email(
     cta_html = _render_cta_button("Watch on YouTube", post_url) if post_url else ""
 
     html_body = _render_email_shell(
-        to_email=to_email,
         category="Performance Review",
         badge_text=f"{verdict_label} · {window_hours}h review",
         badge_color=badge_color,
@@ -866,8 +761,6 @@ def send_performance_review_email(
         intro=intro,
         body_html=metrics_html + extra_html + cta_html,
         footer_note=f"Sent automatically by Encore after your {window_hours}-hour review window.",
-        recipient_name=recipient_name,
-        recipient_picture=recipient_picture,
     )
     return _send_email(to_email, subject, text_body, html_body)
 
@@ -879,8 +772,6 @@ def send_new_device_login_email(
     ip: str,
     when_label: str,
     settings_url: str,
-    recipient_name: str | None = None,
-    recipient_picture: str | None = None,
 ) -> bool:
     """Alert the user when their account is signed in from a new/unrecognized device."""
     subject = f"New sign-in to your Encore account ({device})"
@@ -907,26 +798,17 @@ def send_new_device_login_email(
         + _render_cta_button("Review active devices", settings_url)
     )
     html_body = _render_email_shell(
-        to_email=to_email,
         category="Security Alert",
         badge_color="#f59e0b",
         title="New sign-in detected",
         intro="Your Encore account was just signed in from a new or unrecognized device or browser.",
         body_html=detail_html,
         footer_note="If this was you, no action is needed. Otherwise, sign out of all devices immediately.",
-        recipient_name=recipient_name,
-        recipient_picture=recipient_picture,
     )
     return _send_email(to_email, subject, text_body, html_body)
 
 
-def send_email_login_code(
-    to_email: str,
-    code: str,
-    *,
-    recipient_name: str | None = None,
-    recipient_picture: str | None = None,
-) -> bool:
+def send_email_login_code(to_email: str, code: str) -> bool:
     """Send a 6-digit passwordless sign-in verification code via email."""
     subject = f"{code} is your Encore sign-in code"
     text_body = (
@@ -937,25 +819,16 @@ def send_email_login_code(
         f"The Encore Team"
     )
     html_body = _render_email_shell(
-        to_email=to_email,
         category="Sign In",
         title="Your sign-in code",
         intro="Enter this 6-digit verification code to continue to Encore.",
         body_html=_render_otp_block(code, "Expires in 15 minutes"),
         footer_note="If you did not request this code, you can safely ignore this email.",
-        recipient_name=recipient_name,
-        recipient_picture=recipient_picture,
     )
     return _send_email(to_email, subject, text_body, html_body)
 
 
-def send_magic_login_link_email(
-    to_email: str,
-    login_url: str,
-    *,
-    recipient_name: str | None = None,
-    recipient_picture: str | None = None,
-) -> bool:
+def send_magic_login_link_email(to_email: str, login_url: str) -> bool:
     """Send a secure, single-use magic sign-in link via email."""
     subject = "Your secure sign-in link for Encore"
     text_body = (
@@ -973,25 +846,16 @@ def send_magic_login_link_email(
         "</p>"
     )
     html_body = _render_email_shell(
-        to_email=to_email,
         category="Sign In",
         title="Sign in to Encore",
         intro="Click the button below to securely sign in. This link works once and expires in 15 minutes.",
         body_html=body_html,
         footer_note="If you did not request this sign-in link, you can safely ignore this email.",
-        recipient_name=recipient_name,
-        recipient_picture=recipient_picture,
     )
     return _send_email(to_email, subject, text_body, html_body)
 
 
-def send_account_deactivation_code(
-    to_email: str,
-    code: str,
-    *,
-    recipient_name: str | None = None,
-    recipient_picture: str | None = None,
-) -> bool:
+def send_account_deactivation_code(to_email: str, code: str) -> bool:
     """Send a 6-digit verification code to confirm account deactivation."""
     subject = f"{code} is your Encore deactivation code"
     text_body = (
@@ -1012,26 +876,17 @@ def send_account_deactivation_code(
         "</p>"
     )
     html_body = _render_email_shell(
-        to_email=to_email,
         category="Account",
         badge_color="#ef4444",
         title="Confirm account deactivation",
         intro="Enter the 6-digit verification code below to deactivate your Encore account.",
         body_html=body_html,
         footer_note="If you did not request account deactivation, you can safely ignore this email.",
-        recipient_name=recipient_name,
-        recipient_picture=recipient_picture,
     )
     return _send_email(to_email, subject, text_body, html_body)
 
 
-def send_admin_stepup_code(
-    to_email: str,
-    code: str,
-    *,
-    recipient_name: str | None = None,
-    recipient_picture: str | None = None,
-) -> bool:
+def send_admin_stepup_code(to_email: str, code: str) -> bool:
     """Send a 6-digit verification code for entering the Encore Admin Console."""
     subject = f"{code} is your Encore admin verification code"
     text_body = (
@@ -1043,14 +898,11 @@ def send_admin_stepup_code(
         f"The Encore Team"
     )
     html_body = _render_email_shell(
-        to_email=to_email,
         category="Admin Security",
         title="Verify admin session",
         intro="Enter the 6-digit code below to unlock the Encore Admin Console for 30 minutes.",
         body_html=_render_otp_block(code, "Expires in 10 minutes"),
         footer_note="If you did not request admin access, sign out of all sessions and update your password immediately.",
-        recipient_name=recipient_name,
-        recipient_picture=recipient_picture,
     )
     return _send_email(to_email, subject, text_body, html_body)
 
@@ -1061,9 +913,6 @@ def send_admin_invite_email(
     invite_url: str,
     role_label: str = "Editor",
     expires_hours: int = 48,
-    *,
-    recipient_name: str | None = None,
-    recipient_picture: str | None = None,
 ) -> bool:
     """Send an admin invitation email directing the recipient to a secure link to accept or reject."""
     subject = f"Encore Admin invitation ({role_label})"
@@ -1085,14 +934,11 @@ def send_admin_invite_email(
         "</p>"
     )
     html_body = _render_email_shell(
-        to_email=to_email,
         category="Admin Invite",
         badge_text=f"Admin Invite · {role_label}",
         title="Encore Admin invitation",
         intro=f"{inviter_email} invited you to join Encore Admin as {role_label}. Review the invitation below before any access is granted.",
         body_html=body_html,
         footer_note=f"This secure link expires in {expires_hours} hours.",
-        recipient_name=recipient_name,
-        recipient_picture=recipient_picture,
     )
     return _send_email(to_email, subject, text_body, html_body)

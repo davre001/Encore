@@ -126,7 +126,7 @@ class MidDiagnosisTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("email-logo-dark.png", sent["html"])
         self.assertIn("icon-192.png", sent["html"])
 
-    def test_branded_email_avatar_uses_https_or_monogram_and_escapes_html(self):
+    def test_branded_email_header_logo_and_html_escaping(self):
         captured = []
 
         def fake_send(to_email, subject, text_body, html_body):
@@ -134,25 +134,16 @@ class MidDiagnosisTests(unittest.IsolatedAsyncioTestCase):
             return True
 
         with patch.object(email_service, "_send_email", side_effect=fake_send):
-            email_service.send_email_login_code(
-                "creator@example.com",
-                "123456",
-                recipient_name="Davre Studio",
-                recipient_picture="https://lh3.googleusercontent.com/a/avatar.png",
-            )
+            email_service.send_email_login_code("creator@example.com", "123456")
             email_service.send_magic_login_link_email(
-                "monogram@example.com",
+                "creator@example.com",
                 "https://useencore.vercel.app/signin?magic_token=abc",
-                recipient_name="<script>bad</script>",
-                recipient_picture="data:image/png;base64,AAAA",
             )
             email_service.send_admin_invite_email(
                 "newadmin@example.com",
-                "owner@example.com",
+                "<script>bad</script>@example.com",
                 "https://useencore.vercel.app/admin/invite?token=xyz",
                 role_label="Editor",
-                recipient_name="Alex",
-                recipient_picture=None,
             )
 
         otp_html, magic_html, invite_html = captured
@@ -160,17 +151,13 @@ class MidDiagnosisTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("/brand/email-logo-dark.png", doc)
             self.assertIn("/brand/icon-192.png", doc)
             self.assertNotIn("data:image/", doc)
+            self.assertNotIn("border-radius:999px;object-fit:cover", doc)
 
-        self.assertIn("https://lh3.googleusercontent.com/a/avatar.png", otp_html)
-        self.assertIn("border-radius:999px", otp_html)
         self.assertIn("123456", otp_html)
-
-        self.assertNotIn("<script>", magic_html)
-        self.assertIn("&lt;script&gt;", magic_html)
         self.assertIn("Sign in to Encore", magic_html)
-
+        self.assertNotIn("<script>", invite_html)
+        self.assertIn("&lt;script&gt;", invite_html)
         self.assertIn("Review invitation", invite_html)
-        self.assertIn(">A</div>", invite_html)
 
 
 if __name__ == "__main__":

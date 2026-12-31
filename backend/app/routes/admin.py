@@ -349,12 +349,7 @@ def admin_otp_request(
         db=db,
     )
     _ADMIN_OTP_CODES[user.id] = (code, now + 10 * 60, now)
-    sent = email_service.send_admin_stepup_code(
-        user.email,
-        code,
-        recipient_name=user.name,
-        recipient_picture=user.picture,
-    )
+    sent = email_service.send_admin_stepup_code(user.email, code)
     if not sent:
         ephemeral_store.delete("admin_stepup_otp", user.id, db=db)
         _ADMIN_OTP_CODES.pop(user.id, None)
