@@ -1281,9 +1281,7 @@ export default function Editor() {
   async function handleUpload(file: File) {
     if (file.size > api.MAX_VIDEO_UPLOAD_BYTES) {
       const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
-      const message = `This video is ${sizeMb} MB. Maximum upload size is ${api.MAX_VIDEO_UPLOAD_MB} MB.`;
-      setUploadNotice(message);
-      showStatus(message);
+      setUploadNotice(`This video is ${sizeMb} MB. Maximum upload size is ${api.MAX_VIDEO_UPLOAD_MB} MB.`);
       return;
     }
     setUploadNotice(null);
@@ -1693,16 +1691,12 @@ export default function Editor() {
   function takeStageFile(file: File | undefined) {
     if (!file) return;
     if (!file.type.startsWith("video/")) {
-      const message = "Please choose a valid video file.";
-      setUploadNotice(message);
-      showStatus(message);
+      setUploadNotice("Please choose a valid video file.");
       return;
     }
     if (file.size > api.MAX_VIDEO_UPLOAD_BYTES) {
       const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
-      const message = `This video is ${sizeMb} MB. Maximum upload size is ${api.MAX_VIDEO_UPLOAD_MB} MB.`;
-      setUploadNotice(message);
-      showStatus(message);
+      setUploadNotice(`This video is ${sizeMb} MB. Maximum upload size is ${api.MAX_VIDEO_UPLOAD_MB} MB.`);
       return;
     }
     setUploadNotice(null);
