@@ -345,7 +345,7 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
             }`}
         >
           <div
-              className={`absolute inset-0 flex items-center justify-center ${mode === "signup" ? "p-1 sm:p-2 md:p-3 lg:p-4" : "p-2 sm:p-4 md:p-6 lg:p-8"
+            className={`absolute inset-0 flex items-center justify-center ${mode === "signup" ? "p-0" : "p-2 sm:p-4 md:p-6 lg:p-8"
               }`}
           >
             {prefersReducedMotion ? (
@@ -357,13 +357,21 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
                 }
                 alt=""
                 aria-hidden="true"
-                className="h-full w-full object-contain object-center"
+                className={
+                  mode === "signup"
+                    ? "h-full w-full scale-125 object-contain object-center md:scale-110 lg:scale-125"
+                    : "h-full w-full object-contain object-center"
+                }
               />
             ) : (
               <video
                 ref={bannerVideoRef}
                 key={mode}
-                className="h-full w-full object-contain object-center"
+                className={
+                  mode === "signup"
+                    ? "h-full w-full scale-125 object-contain object-center md:scale-110 lg:scale-125"
+                    : "h-full w-full object-contain object-center"
+                }
                 src={
                   mode === "signin"
                     ? "/media/signin-banner.mp4"
