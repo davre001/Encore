@@ -355,6 +355,8 @@ def check_and_send_due_reviews(target_user_id: Optional[str] = None) -> int:
                         window_hours=window_hours,
                         reasons=reasons,
                         suggestions=suggestions,
+                        recipient_name=user.name,
+                        recipient_picture=user.picture,
                     )
                     if delivered:
                         verdict_label = {"hit": "Hit", "mid": "Mid", "flop": "Flop"}.get(

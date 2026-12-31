@@ -132,6 +132,8 @@ def _notify_unrecognized_device(
             "ip": ip,
             "when_label": when_label,
             "settings_url": settings_url,
+            "recipient_name": user.name,
+            "recipient_picture": user.picture,
         },
         daemon=True,
     ).start()
@@ -576,7 +578,12 @@ def request_deactivation_code(
     )
     _DEACTIVATION_CODES[user.id] = (code, time.time() + 15 * 60, reason[:500])
 
-    sent = send_account_deactivation_code(user.email, code)
+    sent = send_account_deactivation_code(
+        user.email,
+        code,
+        recipient_name=user.name,
+        recipient_picture=user.picture,
+    )
     if not sent:
         ephemeral_store.delete("deactivation_otp", user.id, db=db)
         _DEACTIVATION_CODES.pop(user.id, None)
