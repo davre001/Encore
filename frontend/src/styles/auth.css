@@ -92,3 +92,21 @@
 .auth__switch a:hover {
   color: var(--paper);
 }
+
+body:has([data-auth-viewport]) {
+  min-height: 100dvh;
+  height: 100dvh;
+  overflow: hidden;
+}
+
+.shell:has([data-auth-viewport]) {
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.shell:has([data-auth-viewport]) .shell__body {
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
