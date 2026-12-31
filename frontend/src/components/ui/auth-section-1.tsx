@@ -212,188 +212,180 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
   const heading = mode === "signup" ? "Create an account" : "Welcome back";
 
   return (
-            <section
-              data-auth-viewport=""
-              className="h-[100dvh] overflow-hidden bg-[#050505] p-2 text-white antialiased [font-synthesis:none] sm:p-3"
-            >
-              <div className="grid h-full min-h-0 grid-rows-[minmax(110px,1fr)_auto] gap-2 sm:gap-3 md:grid-cols-[0.94fr_1.06fr] md:grid-rows-[minmax(0,1fr)] md:gap-4">
-                <div className="flex min-h-0 items-start overflow-y-auto rounded-md border border-white/10 bg-[#0a0a0a] px-4 py-3.5 sm:px-8 sm:py-5 md:px-8 md:py-6 lg:px-10 lg:py-7 xl:px-16">
-                  <div className="mx-auto my-auto flex w-full max-w-[590px] flex-col">
-                    <div className="mb-2.5 flex items-center justify-between gap-4 text-sm text-white/60 sm:mb-4 md:mb-6">
-                      <Link
-                        href="/"
-                        className="inline-flex items-center gap-2 transition-colors hover:text-white"
-                      >
-                        <ArrowLeft className="size-4" aria-hidden="true" />
-                        <span>Back</span>
-                      </Link>
-                    </div>
-
-                    <div>
-                      <h1 className="text-2xl font-medium tracking-[-0.04em] sm:text-3xl lg:text-[40px] lg:leading-[1.05] xl:text-[46px]">
-                        {heading}
-                      </h1>
-                      <p className="mt-1.5 text-sm leading-snug text-white/55 sm:mt-2 sm:text-base lg:text-lg">
-                        Cut long takes into Shorts that land
-                      </p>
-                    </div>
-
-                    {error ? (
-                      <div
-                        role="alert"
-                        className="mt-3 flex items-start gap-2.5 rounded-[10px] border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-sm text-red-200 sm:mt-4"
-                      >
-                        <AlertCircle className="mt-0.5 size-4 shrink-0 text-red-400" aria-hidden="true" />
-                        <span>{error}</span>
-                      </div>
-                    ) : null}
-
-                    <div className="mt-3.5 grid grid-cols-2 gap-2.5 sm:mt-5 sm:gap-3">
-                      <SocialButton
-                        icon={<GoogleIcon />}
-                        label="Continue with Google"
-                        shortLabel="Google"
-                        onClick={handleGoogleSignIn}
-                        disabled={loading}
-                      />
-                      <SocialButton
-                        icon={<GitHubIcon />}
-                        label="Continue with GitHub"
-                        shortLabel="GitHub"
-                        onClick={handleGitHubSignIn}
-                        disabled={loading}
-                      />
-                    </div>
-
-                    {mode === "signin" && passkeySupported ? (
-                      <button
-                        type="button"
-                        disabled={loading}
-                        onClick={handlePasskeySignIn}
-                        className="mt-2.5 flex h-10 w-full cursor-pointer items-center justify-center gap-2 rounded-[10px] border border-white/20 bg-white/5 px-4 text-sm font-medium text-white transition-colors hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-50 sm:mt-3 sm:h-11"
-                      >
-                        <KeyRound className="size-4 shrink-0" aria-hidden="true" />
-                        <span>Sign in with Passkey</span>
-                      </button>
-                    ) : null}
-
-                    <div className="my-2.5 text-center text-xs font-medium text-white/50 sm:my-4 sm:text-sm">or</div>
-
-                      <form className="space-y-2.5 sm:space-y-3" onSubmit={(e) => void handleRequestOtp(e)}>
-                        <FieldBox
-                          label="Email"
-                          hideLabel
-                          type="email"
-                          value={email}
-                          onChange={(e) => {
-                            setError(null);
-                            setEmail(e.target.value);
-                          }}
-                          placeholder="Enter your email"
-                          autoComplete="email"
-                          required
-                        />
-
-                        <button
-                          type="submit"
-                          disabled={loading}
-                          className="mt-2.5 flex h-11 w-full cursor-pointer items-center justify-center rounded-[10px] border border-white/40 bg-white text-base font-medium text-black transition-colors hover:bg-white/85 disabled:cursor-not-allowed disabled:opacity-70 sm:mt-3.5 sm:h-12 sm:text-lg"
-                        >
-                          {loading ? (
-                            <>
-                              <Spokes className="size-5 text-black" aria-hidden="true" />
-                              <span className="sr-only">Loading</span>
-                            </>
-                          ) : (
-                            "Continue with email"
-                          )}
-                        </button>
-                      </form>
-
-                    <p className="mt-3 text-center text-xs text-white/60 sm:mt-4 sm:text-sm">
-                      {mode === "signup" ? "Existing user? " : "New to Encore? "}
-                      <Link
-                        href={mode === "signup" ? "/signin" : "/signup"}
-                        className="font-medium text-white underline underline-offset-4 transition-colors hover:text-white/80"
-                      >
-                        {mode === "signup" ? "Sign in" : "Sign up"}
-                      </Link>
-                    </p>
-
-                    <p className="mt-2 text-center text-[11px] text-white/45 sm:mt-3 sm:text-xs">
-                      By continuing, you agree to Encore&apos;s{" "}
-                      <Link
-                        href="/terms"
-                        className="text-white/70 underline underline-offset-4 transition-colors hover:text-white"
-                      >
-                        Terms of Service
-                      </Link>{" "}
-                      and{" "}
-                      <Link
-                        href="/privacy"
-                        className="text-white/70 underline underline-offset-4 transition-colors hover:text-white"
-                      >
-                        Privacy Policy
-                      </Link>
-                      .
-                    </p>
-                  </div>
-                </div>
-
-          <div
-            className={`order-first relative h-full min-h-0 overflow-hidden rounded-md border border-white/10 md:order-last ${mode === "signin" ? "bg-black" : "bg-white"
-              }`}
-          >
-            <div
-              className={`absolute inset-0 flex items-center justify-center ${mode === "signup" ? "p-2 sm:p-4 md:p-8 lg:p-10" : "p-2 sm:p-4 md:p-6 lg:p-8"
-                }`}
-            >
-              {prefersReducedMotion ? (
-                <img
-                  src={
-                    mode === "signin"
-                      ? "/media/signin-banner-poster.jpg"
-                      : "/media/signup-banner-poster.jpg"
-                  }
-                  alt=""
-                  aria-hidden="true"
-                  className={
-                    mode === "signup"
-                      ? "h-full w-full max-h-[82%] max-w-[82%] object-contain object-center"
-                      : "h-full w-full object-contain object-center"
-                  }
-                />
-              ) : (
-                <video
-                  ref={bannerVideoRef}
-                  key={mode}
-                  className={
-                    mode === "signup"
-                      ? "h-full w-full max-h-[82%] max-w-[82%] object-contain object-center"
-                      : "h-full w-full object-contain object-center"
-                  }
-                  src={
-                    mode === "signin"
-                      ? "/media/signin-banner.mp4"
-                      : "/media/signup-banner.mp4"
-                  }
-                  poster={
-                    mode === "signin"
-                      ? "/media/signin-banner-poster.jpg"
-                      : "/media/signup-banner-poster.jpg"
-                  }
-                  autoPlay
-                  loop
-                  muted
-                  playsInline
-                  preload="auto"
-                  disablePictureInPicture
-                  aria-hidden="true"
-                />
-              )}
+    <section
+      data-auth-viewport=""
+      className="h-[100dvh] overflow-hidden bg-[#050505] p-2 text-white antialiased [font-synthesis:none] sm:p-3"
+    >
+      <div className="grid h-full min-h-0 grid-rows-[minmax(110px,1fr)_auto] gap-2 sm:gap-3 md:grid-cols-[0.94fr_1.06fr] md:grid-rows-[minmax(0,1fr)] md:gap-4">
+        <div className="flex min-h-0 items-start overflow-y-auto rounded-md border border-white/10 bg-[#0a0a0a] px-4 py-3.5 sm:px-8 sm:py-5 md:px-8 md:py-6 lg:px-10 lg:py-7 xl:px-16">
+          <div className="mx-auto my-auto flex w-full max-w-[590px] flex-col">
+            <div className="mb-2.5 flex items-center justify-between gap-4 text-sm text-white/60 sm:mb-4 md:mb-6">
+              <Link
+                href="/"
+                className="inline-flex items-center gap-2 transition-colors hover:text-white"
+              >
+                <ArrowLeft className="size-4" aria-hidden="true" />
+                <span>Back</span>
+              </Link>
             </div>
+
+            <div>
+              <h1 className="text-2xl font-medium tracking-[-0.04em] sm:text-3xl lg:text-[40px] lg:leading-[1.05] xl:text-[46px]">
+                {heading}
+              </h1>
+              <p className="mt-1.5 text-sm leading-snug text-white/55 sm:mt-2 sm:text-base lg:text-lg">
+                Cut long takes into Shorts that land
+              </p>
+            </div>
+
+            {error ? (
+              <div
+                role="alert"
+                className="mt-3 flex items-start gap-2.5 rounded-[10px] border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-sm text-red-200 sm:mt-4"
+              >
+                <AlertCircle className="mt-0.5 size-4 shrink-0 text-red-400" aria-hidden="true" />
+                <span>{error}</span>
+              </div>
+            ) : null}
+
+            <div className="mt-3.5 grid grid-cols-2 gap-2.5 sm:mt-5 sm:gap-3">
+              <SocialButton
+                icon={<GoogleIcon />}
+                label="Continue with Google"
+                shortLabel="Google"
+                onClick={handleGoogleSignIn}
+                disabled={loading}
+              />
+              <SocialButton
+                icon={<GitHubIcon />}
+                label="Continue with GitHub"
+                shortLabel="GitHub"
+                onClick={handleGitHubSignIn}
+                disabled={loading}
+              />
+            </div>
+
+            {mode === "signin" && passkeySupported ? (
+              <button
+                type="button"
+                disabled={loading}
+                onClick={handlePasskeySignIn}
+                className="mt-2.5 flex h-10 w-full cursor-pointer items-center justify-center gap-2 rounded-[10px] border border-white/20 bg-white/5 px-4 text-sm font-medium text-white transition-colors hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-50 sm:mt-3 sm:h-11"
+              >
+                <KeyRound className="size-4 shrink-0" aria-hidden="true" />
+                <span>Sign in with Passkey</span>
+              </button>
+            ) : null}
+
+            <div className="my-2.5 text-center text-xs font-medium text-white/50 sm:my-4 sm:text-sm">or</div>
+
+            <form className="space-y-2.5 sm:space-y-3" onSubmit={(e) => void handleRequestOtp(e)}>
+              <FieldBox
+                label="Email"
+                hideLabel
+                type="email"
+                value={email}
+                onChange={(e) => {
+                  setError(null);
+                  setEmail(e.target.value);
+                }}
+                placeholder="Enter your email"
+                autoComplete="email"
+                required
+              />
+
+              <button
+                type="submit"
+                disabled={loading}
+                className="mt-2.5 flex h-11 w-full cursor-pointer items-center justify-center rounded-[10px] border border-white/40 bg-white text-base font-medium text-black transition-colors hover:bg-white/85 disabled:cursor-not-allowed disabled:opacity-70 sm:mt-3.5 sm:h-12 sm:text-lg"
+              >
+                {loading ? (
+                  <>
+                    <Spokes className="size-5 text-black" aria-hidden="true" />
+                    <span className="sr-only">Loading</span>
+                  </>
+                ) : (
+                  "Continue with email"
+                )}
+              </button>
+            </form>
+
+            <p className="mt-3 text-center text-xs text-white/60 sm:mt-4 sm:text-sm">
+              {mode === "signup" ? "Existing user? " : "New to Encore? "}
+              <Link
+                href={mode === "signup" ? "/signin" : "/signup"}
+                className="font-medium text-white underline underline-offset-4 transition-colors hover:text-white/80"
+              >
+                {mode === "signup" ? "Sign in" : "Sign up"}
+              </Link>
+            </p>
+
+            <p className="mt-2 text-center text-[11px] text-white/45 sm:mt-3 sm:text-xs">
+              By continuing, you agree to Encore&apos;s{" "}
+              <Link
+                href="/terms"
+                className="text-white/70 underline underline-offset-4 transition-colors hover:text-white"
+              >
+                Terms of Service
+              </Link>{" "}
+              and{" "}
+              <Link
+                href="/privacy"
+                className="text-white/70 underline underline-offset-4 transition-colors hover:text-white"
+              >
+                Privacy Policy
+              </Link>
+              .
+            </p>
           </div>
         </div>
+
+        <div
+          className={`order-first relative h-full min-h-0 overflow-hidden rounded-md border border-white/10 md:order-last ${mode === "signin" ? "bg-black" : "bg-white"
+            }`}
+        >
+          <div
+              className={`absolute inset-0 flex items-center justify-center ${mode === "signup" ? "p-1 sm:p-2 md:p-3 lg:p-4" : "p-2 sm:p-4 md:p-6 lg:p-8"
+              }`}
+          >
+            {prefersReducedMotion ? (
+              <img
+                src={
+                  mode === "signin"
+                    ? "/media/signin-banner-poster.jpg"
+                    : "/media/signup-banner-poster.jpg"
+                }
+                alt=""
+                aria-hidden="true"
+                className="h-full w-full object-contain object-center"
+              />
+            ) : (
+              <video
+                ref={bannerVideoRef}
+                key={mode}
+                className="h-full w-full object-contain object-center"
+                src={
+                  mode === "signin"
+                    ? "/media/signin-banner.mp4"
+                    : "/media/signup-banner.mp4"
+                }
+                poster={
+                  mode === "signin"
+                    ? "/media/signin-banner-poster.jpg"
+                    : "/media/signup-banner-poster.jpg"
+                }
+                autoPlay
+                loop
+                muted
+                playsInline
+                preload="auto"
+                disablePictureInPicture
+                aria-hidden="true"
+              />
+            )}
+          </div>
+        </div>
+      </div>
 
       {otpModalOpen ? (
         <div
@@ -483,20 +475,20 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
   );
 }
 
-  function SocialButton({
-    icon,
-    label,
-    shortLabel,
-    onClick,
-    disabled,
-  }: {
-    icon: ReactNode;
-    label: string;
-    shortLabel?: string;
-    onClick: () => void;
-    disabled?: boolean;
-  }) {
-    return (
+function SocialButton({
+  icon,
+  label,
+  shortLabel,
+  onClick,
+  disabled,
+}: {
+  icon: ReactNode;
+  label: string;
+  shortLabel?: string;
+  onClick: () => void;
+  disabled?: boolean;
+}) {
+  return (
     <button
       type="button"
       onClick={onClick}
@@ -514,34 +506,34 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
       )}
     </button>
   );
-  }
+}
 
-  function FieldBox({
-    label,
-    hideLabel = false,
-    value,
-    onChange,
-    type = "text",
-    placeholder,
-    autoComplete,
-    inputMode,
-    maxLength,
-    autoFocus,
-    required,
-  }: {
-    label: string;
-    hideLabel?: boolean;
-    value: string;
-    onChange: (event: ChangeEvent<HTMLInputElement>) => void;
-    type?: string;
-    placeholder?: string;
-    autoComplete?: string;
-    inputMode?: "text" | "numeric" | "email";
-    maxLength?: number;
-    autoFocus?: boolean;
-    required?: boolean;
-  }) {
-    return (
+function FieldBox({
+  label,
+  hideLabel = false,
+  value,
+  onChange,
+  type = "text",
+  placeholder,
+  autoComplete,
+  inputMode,
+  maxLength,
+  autoFocus,
+  required,
+}: {
+  label: string;
+  hideLabel?: boolean;
+  value: string;
+  onChange: (event: ChangeEvent<HTMLInputElement>) => void;
+  type?: string;
+  placeholder?: string;
+  autoComplete?: string;
+  inputMode?: "text" | "numeric" | "email";
+  maxLength?: number;
+  autoFocus?: boolean;
+  required?: boolean;
+}) {
+  return (
     <label className="flex h-11 items-center justify-between gap-3 rounded-[10px] border border-white/15 bg-white/5 px-4 text-sm leading-none transition-colors focus-within:border-white/40 sm:h-12 sm:px-5 sm:text-base">
       <input
         type={type}
@@ -559,7 +551,7 @@ export default function AuthSectionOne({ mode = "signin" }: AuthSectionOneProps)
       {!hideLabel ? <span className="shrink-0 text-sm text-white/60">{label}</span> : null}
     </label>
   );
-  }
+}
 
 function GoogleIcon() {
   return (
